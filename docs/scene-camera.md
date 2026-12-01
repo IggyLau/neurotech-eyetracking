@@ -65,7 +65,8 @@ On macOS, start it from Terminal.app so it can use the cameras.
 
 ```bash
 eyetrack preview --mode 3                       # live view of all three cameras
-eyetrack preview --mode 3 --calibration data/<cal-session>/calibration.json   # plus each eye's gaze ray
+eyetrack preview --mode 3 --calibration data/<cal-session>/calibration.json   # plus live gaze
+eyetrack preview --mode 2 --no-pick             # skip the camera screen, use the indices in the config
 eyetrack record --mode 3 --name task1           # record both eyes + scene
 eyetrack board                                  # printable calibration board (PDF)
 eyetrack calibrate --mode 3 --board             # calibrate with the board on the wall
@@ -74,6 +75,12 @@ eyetrack process data/<session> --calibration data/<cal-session>/calibration.jso
 ```
 
 ## Calibration
+
+`eyetrack calibrate` and `eyetrack preview` start with a camera screen: a live picture from every camera, where you press a camera's
+number to cycle its role (eye, scene). ENTER needs the eye camera(s) and a scene camera. macOS can renumber the
+cameras between runs, so check the pictures, not the numbers. `--no-pick` uses the indices in the config.
+If no calibration point comes out, the message says how many scene frames had a marker and how often the pupil
+was tracked, which tells a swapped or over-exposed camera apart from lost tracking.
 
 The wearer looks at known targets while the scene camera sees them. The scene camera finds the target
 (an ArUco marker) in every frame, so where a target is in the image is measured at the moment it's looked at,
@@ -86,7 +93,10 @@ from the centre at 100 cm (`calibration.board`). During `calibrate --board` the 
 number out loud, so the wearer can keep looking at the wall.
 
 **Screen targets.** Without `--board`, a marker moves across the laptop screen (9 calibration and 5 accuracy
-positions). Look at the red dot in its centre. The calibration distance is then the screen distance, about 50-60 cm.
+positions). Look at the red dot in its centre. Live views of the scene camera and both eye cameras run along the bottom of the
+screen (or the top, while the target is below the middle), so you can see that the eyes are tracked and the
+scene camera sees the target. In the scene view each marker it finds is covered by a green box, so the camera
+can't pick up the copy of the marker shown there. `--no-views` hides them. The calibration distance is then the screen distance, about 50-60 cm.
 
 **What's fitted.** For each eye camera, two mappings are fitted and both are reported:
 
@@ -105,11 +115,16 @@ combined, on the calibration targets and on the held-out accuracy targets. Error
 with `scene_camera.diagonal_fov_deg` (60 by default, as in JEO's code). Set it to your camera's field of view;
 the accuracy numbers in degrees are only as good as that value.
 
-**Gaze rays in the preview.** After calibrating, `preview --calibration` draws each eye's eyeball outline and
-a line from the eyeball centre through the pupil, from the eye model that calibration fitted. The line is drawn
-only when the pupil's confidence is at least `pupil.min_confidence`. It shows the eye model's gaze direction,
-not where you're looking in the scene. If the outline doesn't sit on the eyeball, the `jeo` mapping will be
-off too.
+**Live gaze in the preview.** After calibrating, `preview --calibration` shows the gaze live:
+
+- On each eye view: the eyeball outline and a line from the eyeball centre through the pupil, from the eye
+  model that calibration fitted. If the outline doesn't sit on the eyeball, the `jeo` mapping will be off too.
+- On the scene view: each eye's gaze point (blue left, green right) and the combined gaze (red ring), the same
+  marks as on `overlay.mp4`, using the mapping set by `calibration.method`.
+
+An eye's marks are drawn only when its pupil confidence is at least `pupil.min_confidence`. The scene camera
+runs at 30 fps and the eye cameras at 120, so the dots lag a scene frame at most. Nothing is saved; record and
+process to keep the gaze.
 
 ## Parallax and calibration distance
 

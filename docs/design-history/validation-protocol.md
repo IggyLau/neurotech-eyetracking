@@ -90,6 +90,24 @@ recording. Mental arithmetic is still available with `--effort arithmetic`.
 - Same session re-analysed: +0.2% ± 4.9 (4 lists) / +3.7% ± 1.6 (4) / +0.2% (1 list, 3 dropped). No
   reliable memory-load effect in that session; the earlier 7-digit figure came mostly from talking.
 
+### 9. One eye or both eyes (2026-11-07)
+- The second eye camera (same model, U20CAM-9281M) was added for scene calibration, but `validate` still
+  recorded one eye.
+- **Added:** a start screen that asks for one eye or both (`--eyes 1|2` skips it). With both, the alignment
+  screen shows the two cameras side by side, each with the same checks as before, and SPACE needs both green.
+  S swaps which camera index is the left eye, because two identical cameras have no fixed order on macOS.
+- Recording uses camera mode `2eyes`. The live view in the corner still shows only the first eye, because the
+  real-time worker runs on one camera.
+- Each eye is processed and graded on its own: `validation_report.json` for the left eye, and
+  `eye2/validation_report.json` for the right. Trials and spoken answers are shared. No thresholds or
+  settings changed.
+- **Timestamps:** both cameras stamp frames with the same `perf_counter_ns` clock, but each eye's `pupil.csv`
+  counts from its own first frame. `both_eyes.csv` puts the two side by side on the left eye's clock, with
+  `left_`/`right_` columns, the raw stamps, the protocol part, and `dt_ms` between the paired frames.
+  `meta.json` records which camera is which eye (`sides`).
+- Tested on a synthetic two-eye session only (same eye video, right frames 3 ms later). Not yet run on the
+  two cameras.
+
 ## Results of the first full run (2026-10-26)
 - **Clear:** blinks 10/10; light reflex −50%.
 - **Problems:**

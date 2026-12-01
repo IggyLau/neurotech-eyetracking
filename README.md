@@ -54,7 +54,9 @@ eyetrack record --mode 3 --name task1    # record both eyes + scene until q is p
 eyetrack realtime-bench data/<session>   # replay a recording through the live 120 fps path: fps, drops, latency
 eyetrack process data/<session> --calibration data/<cal-session>/calibration.json --overlay
 eyetrack check data/<session>          # grade a recording against docs/validation_protocol.md
-eyetrack validate                    # guided: aim the camera, run the on-screen protocol, get a report
+eyetrack validate                    # guided: pick one or both eyes, aim the cameras, run the protocol, get a report
+eyetrack validate --eyes 2           # both eyes, without the start screen
+eyetrack validate --eyes 1           # one eye; pick a scene camera too on the camera screen to record it
 eyetrack validate --only targets     # measure the eyeball radius (needs screen.width_cm in your config)
 eyetrack answer-test                 # check SPACE timing, microphone and spoken-number transcription
 ```
@@ -160,12 +162,26 @@ eyetrack --config config/local.yaml record
 | `gaze.csv` | Gaze in scene-camera pixels, combined and per eye (with `--calibration`) |
 | `overlay_snapshot.png` | A scene frame with the gaze and the eye images with their gaze rays (with `--calibration`) |
 | `eye2/` | The same per-eye files for the second eye camera, when there is one |
+| `both_eyes.csv` | With two eye cameras: left and right eye side by side, one row per frame of the first eye, on the shared clock (see below) |
 | `aoi.csv` | Area-of-interest metrics (with `--calibration` and `--aois`) |
 | `metrics_summary.json` | Session summary: sample rate, detection rate, signal noise, blink rate, saccade and fixation statistics |
 | `report.png` | Pupil size, eye position with saccades, confidence and markers over time |
 | `pupil_epochs.csv`, `pupil_epochs_summary.csv`, `pupil_epochs.png` | Pupil change (%) after each marker (`lights_off`, `lights_on`, `task_start`, `task_end`, `marker`), relative to the 0.5 s before it; each epoch runs to the next marker |
 | `heatmap.png`, `overlay.mp4` | Fixation heatmap and gaze overlay on the scene video (with `--calibration`; overlay needs `--overlay`) |
 | `eye_annotated.mp4` | Eye video with the detected pupil drawn on it (`--annotate`) |
+
+With two eye cameras, `eye_camera` is the left eye and `eye2_camera` the right (swap with `eye2_camera.side`).
+`both_eyes.csv` has these columns:
+
+- `t_s`: seconds since the left eye's first frame. This is the clock used by `pupil.csv` and `markers_s.csv`.
+- `part`: the protocol step running at that moment.
+- `left_t_ns`, `right_t_ns`: each frame's raw capture time (`time.perf_counter_ns`, the same clock for both cameras).
+- `right_t_s`: the time of the paired right-eye frame on the `t_s` clock.
+- `left_*`, `right_*`: frame index, pupil centre, diameter, confidence, validity, blink flag and eye angles.
+- `dt_ms`: how far apart the two paired frames are. The cameras aren't triggered together, so this is a few
+  ms at 120 fps. A right-eye frame more than 1.5 frame intervals away isn't paired, and its columns are empty.
+
+`eye2/pupil.csv` keeps time from the right eye's own first frame. Use `both_eyes.csv` to compare the two eyes.
 
 Areas of interest are rectangles in scene-camera pixels:
 

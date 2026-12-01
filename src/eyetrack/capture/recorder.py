@@ -171,7 +171,11 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
         "clock": "time.perf_counter_ns",
         "config": cfg,
         "cameras": {k: c.actual for k, c in cams.items()},
+        "camera_indices": {k: cfg[f"{k}_camera"].get("index") for k in cams if f"{k}_camera" in cfg},
     }
+    if "eye2" in cams:
+        from ..pipeline import eye_sides
+        meta["sides"] = eye_sides(cfg)          # which eye each eye camera sees: {"eye": "left", "eye2": "right"}
     if display is not None and getattr(display, "meta", None):
         meta["calibration"] = display.meta      # which marker each calibration target is (calibration/board.py)
 
@@ -211,6 +215,11 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
     print("Keys: q=stop  1=lights off  2=lights on  3=task start  4=task end  b=blink cue  m=marker")
     for cam in cams.values():
         cam.start()
+    side_views = SideViews(cfg)
+    insets = None
+    if display is not None and getattr(display, "camera_insets", False):
+        from .insets import CameraInsets
+        insets = CameraInsets(cams, cfg)
     if display is not None:
         cv2.namedWindow("eyetrack targets", cv2.WINDOW_NORMAL)
         cv2.setWindowProperty("eyetrack targets", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
@@ -233,15 +242,25 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
                     markers.writerow([time.perf_counter_ns(), label])
                     markers_file.flush()
                 last_label = label
+                if insets is not None:
+                    img = insets.draw(img, getattr(display, "target_y", None))
                 if tracker is not None:
                     img = draw_status(img.copy(), current_status())
-                if getattr(display, "inset_zone", None) and proc is not None:
-                    pf, row = proc.latest()
-                    if pf is not None:
-                        zone = display.inset_zone
-                        if mirror:      # draw_live mirrors the eye view, so the box flips with it
-                            zone = (1 - zone[2], zone[1], 1 - zone[0], zone[3])
-                        img = draw_inset(img, draw_live(pf.image, row, mirror), zone)
+                if getattr(display, "inset_zone", None) and label not in getattr(display, "inset_hidden", ()):
+                    views = []
+                    for role in ("scene", "eye2"):          # left to right; the first eye goes in the corner
+                        if role in cams:
+                            v = side_views.get(role, cams[role])
+                            if v is not None:
+                                views.append(v)
+                    if proc is not None:
+                        pf, row = proc.latest()
+                        if pf is not None:
+                            zone = display.inset_zone
+                            if mirror:      # draw_live mirrors the eye view, so the box flips with it
+                                zone = (1 - zone[2], zone[1], 1 - zone[0], zone[3])
+                            views.append(inset_view(draw_live(pf.image, row, mirror), zone))
+                    img = place_insets(img, views)
                 cv2.imshow("eyetrack targets", img)
                 key = cv2.waitKey(5) & 0xFF
             elif preview:
@@ -333,23 +352,72 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
     return session
 
 
-def draw_inset(screen_img: np.ndarray, eye_vis: np.ndarray, zone, width: int = 320,
-               margin: int = 20) -> np.ndarray:
-    """Small live eye view with the alignment box in the bottom-right corner of a protocol screen."""
-    h, w = eye_vis.shape[:2]
-    vis = cv2.resize(eye_vis, (width, int(width * h / w)))
-    if vis.ndim == 2:
-        vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
+INSET_W = 320
+
+
+def _small(img: np.ndarray, width: int = INSET_W) -> np.ndarray:
+    vis = cv2.resize(img, (width, int(width * img.shape[0] / img.shape[1])))
+    return cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR) if vis.ndim == 2 else vis
+
+
+def inset_view(eye_vis: np.ndarray, zone, width: int = INSET_W) -> np.ndarray:
+    """Small live eye view with the alignment box drawn on it."""
+    vis = _small(eye_vis, width)
     vh, vw = vis.shape[:2]
     x0, y0, x1, y1 = zone
     cv2.rectangle(vis, (int(x0 * vw), int(y0 * vh)), (int(x1 * vw), int(y1 * vh)), (80, 200, 80), 1)
+    return vis
+
+
+def place_insets(screen_img: np.ndarray, views: list[np.ndarray], margin: int = 20, gap: int = 10) -> np.ndarray:
+    """Views in a row along the bottom edge, the last one in the bottom-right corner. A view that doesn't
+    fit on the screen is left out, along with every view to the left of it."""
     out = screen_img if screen_img.ndim == 3 else cv2.cvtColor(screen_img, cv2.COLOR_GRAY2BGR)
     out = out.copy()
     H, W = out.shape[:2]
-    if vh + margin > H or vw + margin > W:
-        return out
-    out[H - margin - vh:H - margin, W - margin - vw:W - margin] = vis
+    x = W - margin
+    for v in reversed(views):
+        vh, vw = v.shape[:2]
+        if vh + margin > H or x - vw < 0:
+            break
+        out[H - margin - vh:H - margin, x - vw:x] = v
+        cv2.rectangle(out, (x - vw - 1, H - margin - vh - 1), (x, H - margin), (120, 120, 120), 1)
+        x -= vw + gap
     return out
+
+
+def draw_inset(screen_img: np.ndarray, eye_vis: np.ndarray, zone, width: int = INSET_W,
+               margin: int = 20) -> np.ndarray:
+    """Small live eye view with the alignment box in the bottom-right corner of a protocol screen."""
+    return place_insets(screen_img, [inset_view(eye_vis, zone, width)], margin)
+
+
+class SideViews:
+    """Small live views of the scene camera and the second eye camera for the protocol screen's corner,
+    rebuilt at most `rate` times a second (the second eye's pupil detection runs here, off the recording path)."""
+
+    def __init__(self, cfg: dict, rate: float = 15.0):
+        self.cfg, self.period = cfg, 1.0 / rate
+        self.params = DetectorParams.from_config(cfg["pupil"])
+        self.views: dict[str, np.ndarray] = {}
+        self.last: dict[str, float] = {}
+
+    def get(self, role: str, cam) -> np.ndarray | None:
+        now = time.perf_counter()
+        if now - self.last.get(role, -1e9) >= self.period:
+            f = cam.latest()
+            if f is not None:
+                self.last[role] = now
+                img = f.image
+                if role == "eye2":
+                    if self.cfg.get("eye2_camera", {}).get("mirror_preview", False):
+                        img = cv2.flip(img, 1)
+                    img = draw_result(img, detect_pupil(img, self.params))
+                vis = _small(img)
+                cv2.putText(vis, "scene" if role == "scene" else "eye 2", (6, 18), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5, (0, 255, 0), 1, cv2.LINE_AA)
+                self.views[role] = vis
+        return self.views.get(role)
 
 
 def _as_result(row: dict):

@@ -46,6 +46,22 @@ def test_draw_inset_puts_the_eye_view_bottom_right():
     assert out[100, 100].tolist() == [128, 128, 128]    # rest of the screen unchanged
 
 
+def test_place_insets_puts_the_first_eye_in_the_corner_and_the_others_to_its_left():
+    from eyetrack.capture.recorder import place_insets
+    screen = np.full((900, 1440), 128, np.uint8)
+    scene = np.full((180, 320, 3), 50, np.uint8)
+    eye = np.full((200, 320, 3), 200, np.uint8)
+    out = place_insets(screen, [scene, eye], margin=20, gap=10)
+    assert out[880 - 5, 1420 - 5].tolist() == [200, 200, 200]          # eye in the corner
+    assert out[880 - 5, 1420 - 320 - 10 - 5].tolist() == [50, 50, 50]  # scene to its left
+    assert out[880 - 190, 1420 - 320 - 10 - 5].tolist() == [128] * 3   # scene is shorter, bottom-aligned
+    assert out[100, 100].tolist() == [128, 128, 128]
+    # too narrow for both: keep the corner view, drop the rest
+    small = place_insets(np.full((300, 400, 3), 128, np.uint8), [scene, eye])
+    assert small[280 - 5, 380 - 5].tolist() == [200, 200, 200]
+    assert small[280 - 5, 20].tolist() == [128, 128, 128]
+
+
 def test_three_camera_mode_records_both_eyes_and_scene(tmp_path):
     cfg = load_config()
     cfg["eye_camera"]["index"] = _video(tmp_path / "fake_eye.avi")

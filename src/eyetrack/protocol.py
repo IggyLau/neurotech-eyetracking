@@ -369,12 +369,18 @@ def build_steps(screen=(1440, 900), short: bool = False, parts=PARTS, trials: li
     return steps
 
 
+# The light test measures the pupil's response to the screen's brightness, so the live camera views (which add
+# light of their own) are hidden during it.
+INSET_HIDDEN = frozenset({"lights_on", "lights_off"})
+
+
 class ProtocolDisplay:
     """Callable display for recorder.record(): (image, label) for each tick, None when finished."""
 
     def __init__(self, steps: list[Step], inset: bool = False, zone=None):
         self.steps = steps
-        self.inset_zone = tuple(zone or ALIGN_ZONE) if inset else None   # recorder draws the live eye view bottom-right
+        self.inset_zone = tuple(zone or ALIGN_ZONE) if inset else None   # recorder draws the live views bottom-right
+        self.inset_hidden = INSET_HIDDEN     # no live views during these steps (they add screen light)
         self.starts = np.cumsum([0.0] + [s.duration for s in steps])
         self._cache: dict[int, np.ndarray] = {}
         self.skipped = 0.0     # seconds jumped over by steps that ended early
@@ -518,9 +524,17 @@ def align_camera(cfg: dict, screen=(1440, 900)) -> bool:
     counts: list[tuple[float, int]] = []   # (time, camera frame count) over the last second, for the frame rate
     ready_since = None
     last_index = -1
+    t_open = time.perf_counter()
     try:
         while True:
             f = cam.latest()
+            if f is None and time.perf_counter() - t_open > 1.0:      # say so instead of a blank window
+                waited = int(time.perf_counter() - t_open)
+                img = text_block(canvas(screen, 35), [f"Waiting for the eye camera (index {cfg['eye_camera']['index']})"
+                                                      f"... {waited} s"], 30, 220, top=screen[1] // 2 - 40)
+                img = text_block(img, ["No picture yet. If this lasts more than a few seconds, press Q and replug "
+                                       "the camera."], 22, 150, top=screen[1] // 2 + 20)
+                cv2.imshow(win, img)
             if f is None or f.index == last_index:
                 if cv2.waitKey(2) & 0xFF == ord("q"):
                     return False
@@ -547,6 +561,319 @@ def align_camera(cfg: dict, screen=(1440, 900)) -> bool:
         cv2.destroyWindow(win)
 
 
+def draw_choose_eyes(screen, eye_index, eye2_index) -> np.ndarray:
+    S = screen
+    img = text_block(canvas(S, 35), ["Validation session"], 44, 235, top=S[1] // 4)
+    img = text_block(img, [f"1   One eye   (eye camera, index {eye_index})",
+                           f"2   Both eyes   (left = index {eye_index}, right = index {eye2_index})"],
+                     28, 220, top=S[1] // 4 + 110, spacing=2.2)
+    return text_block(img, ["Press 1 or 2.   Q quit"], 22, 150, top=S[1] - 140)
+
+
+def choose_eyes(cfg: dict, screen=(1440, 900)) -> int | None:
+    """Start screen: 1 for one eye, 2 for both eyes; None if the user quit."""
+    win = "eyetrack validate"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    img = draw_choose_eyes(screen, cfg["eye_camera"]["index"], cfg.get("eye2_camera", {}).get("index", "?"))
+    try:
+        while True:
+            cv2.imshow(win, img)
+            key = cv2.waitKey(30) & 0xFF
+            if key in (ord("1"), ord("2")):
+                return int(chr(key))
+            if key in (ord("q"), 27):
+                return None
+    finally:
+        cv2.destroyWindow(win)
+
+
+ROLE_COLOURS = {"eye": (90, 210, 90), "eye2": (230, 160, 60), "scene": (60, 140, 240)}
+
+
+def default_picks(found: list[dict], eyes: int, cfg: dict) -> dict[str, int]:
+    """Which camera index plays which role. Eyes: the NIR (monochrome) cameras in index order, else the
+    configured index if a camera opened there. Never a colour camera unless it is the configured one.
+    Scene: the configured scene index, if a camera with a picture opened there and no eye took it (a dim
+    colour camera can pass for a mono one, so the kind isn't checked)."""
+    roles = ["eye", "eye2"][:eyes]
+    nir = [c["index"] for c in found if c["kind"] in ("nir", "nir_black")]
+    present = {c["index"] for c in found}
+    picks: dict[str, int] = {}
+    for role in roles:
+        cand = [i for i in nir if i not in picks.values()]
+        if cand:
+            picks[role] = cand[0]
+        elif cfg[f"{role}_camera"]["index"] in present and cfg[f"{role}_camera"]["index"] not in picks.values():
+            picks[role] = cfg[f"{role}_camera"]["index"]
+    scene = cfg.get("scene_camera", {}).get("index")
+    if any(c["index"] == scene and c["kind"] in ("colour", "nir") for c in found) and scene not in picks.values():
+        picks["scene"] = scene
+    return picks
+
+
+def cycle_role(picks: dict[str, int], index: int, eyes: int) -> dict[str, int]:
+    """Next role for camera `index`: not used -> first eye -> second eye (two-eye mode) -> scene -> not used."""
+    order = [None, "eye"] + (["eye2"] if eyes == 2 else []) + ["scene"]
+    current = next((r for r, i in picks.items() if i == index), None)
+    nxt = order[(order.index(current) + 1) % len(order)]
+    out = {r: i for r, i in picks.items() if i != index and r != nxt}
+    if nxt:
+        out[nxt] = index
+    return out
+
+
+def draw_picker(screen, found: list[dict], picks: dict[str, int], eyes: int, sides: dict,
+                need_scene: bool = False) -> np.ndarray:
+    S = screen
+    img = text_block(canvas(S, 35), ["Pick the cameras"], 36, 235, top=30)
+    cols = 3
+    gap = 24
+    tw = (S[0] - gap * (cols + 1)) // cols
+    th = int(tw * 0.62)
+    names = {"eye": f"{sides['eye'].upper()} EYE" if eyes == 2 else "EYE", "eye2": f"{sides['eye2'].upper()} EYE",
+             "scene": "SCENE"}
+    for k, c in enumerate(found[:6]):
+        x = gap + (k % cols) * (tw + gap)
+        y = 100 + (k // cols) * (th + 70)
+        frame = c.get("image")
+        if frame is None or frame.size == 0:
+            frame = np.zeros((th, tw, 3), np.uint8)
+        if frame.ndim == 2:
+            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        fh, fw = frame.shape[:2]
+        sc = min(tw / fw, th / fh)
+        t = cv2.resize(frame, (int(fw * sc), int(fh * sc)))
+        img[y:y + t.shape[0], x:x + t.shape[1]] = t
+        role = next((r for r, i in picks.items() if i == c["index"]), None)
+        if role:
+            cv2.rectangle(img, (x - 4, y - 4), (x + t.shape[1] + 4, y + t.shape[0] + 4), ROLE_COLOURS[role], 4)
+        kind = {"nir": "NIR (mono)", "nir_black": "NIR, black image", "black": "black image",
+                "colour": "colour", "none": "no picture"}.get(c["kind"], c["kind"])
+        label = f"{c['index']}   {kind}  {c['size'][0]}x{c['size'][1]}"
+        img = text_block(img, [label], 20, 220, top=y + t.shape[0] + 8, left=x)
+        img = text_block(img, [names[role] if role else "not used"], 22,
+                         240 if role else 130, top=y + t.shape[0] + 34, left=x)
+    need = ["eye", "eye2"][:eyes] + (["scene"] if need_scene else [])
+    missing = [names[r] for r in need if r not in picks]
+    colour = [names[r] for r, i in picks.items()
+              if r != "scene" and any(c["index"] == i and c["kind"] == "colour" for c in found)]
+    msg = ("Choose: " + ", ".join(missing) if missing else
+           f"Warning: {', '.join(colour)} is a colour camera, not an eye camera" if colour else
+           "Ready" if "scene" in picks else "Ready, without a scene camera (eye only)")
+    img = text_block(img, [msg], 26, 240, top=S[1] - 110)
+    return text_block(img, ["Press a camera's number to change its role.   ENTER continue   Q quit"],
+                      20, 150, top=S[1] - 60)
+
+
+class LiveThumbs:
+    """Keeps the scanned cameras open so the picker shows live pictures. The cameras are opened here, on the
+    main thread (macOS's camera framework misbehaves when they're opened from other threads); each one is
+    then read on its own thread."""
+
+    def __init__(self, indices: list[int]):
+        import threading
+        from .capture.camera import default_backend
+        self.frames: dict[int, np.ndarray] = {}
+        self.stop_event = threading.Event()
+        self.caps = {}
+        for i in indices:
+            cap = cv2.VideoCapture(i, default_backend())
+            if cap.isOpened():
+                # Small compressed thumbnails: every camera streaming at its full default size at once
+                # (uncompressed 1080p and 1280x800) is more than one USB bus carries, and one camera starves.
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                self.caps[i] = cap
+            else:
+                cap.release()
+        self.threads = [threading.Thread(target=self._run, args=(i, c), daemon=True) for i, c in self.caps.items()]
+
+    def _run(self, index: int, cap):
+        while not self.stop_event.is_set():
+            ok, f = cap.read()
+            if ok and f is not None:
+                self.frames[index] = f
+            else:
+                self.stop_event.wait(0.05)
+
+    def start(self):
+        for t in self.threads:
+            t.start()
+        return self
+
+    def stop(self):
+        self.stop_event.set()
+        for t in self.threads:
+            t.join(timeout=2)
+        for c in self.caps.values():    # closed before the recording opens the cameras again
+            c.release()
+        time.sleep(0.5)                 # give macOS a moment before the cameras are reopened
+
+
+def pick_cameras(cfg: dict, screen=(1440, 900), eyes: int = 1, max_index: int = 6,
+                 need_scene: bool = False) -> dict[str, int] | None:
+    """Scan the cameras and let the user choose which index is which eye, and which (if any) is the scene
+    camera. Returns {"eye": i, ("eye2": j), ("scene": k)}, the configured eye indices if no camera could be
+    scanned, or None if the user quit. need_scene: ENTER also needs a scene camera (calibration)."""
+    from .capture.dashboard import scan
+    from .pipeline import eye_sides
+    print("Looking for cameras...")
+    found = scan(max_index, keep_image=True)
+    if not found:
+        print("No cameras found by the scan; using the indices in the config.")
+        return {r: cfg[f"{r}_camera"]["index"] for r in ["eye", "eye2"][:eyes] + (["scene"] if need_scene else [])}
+    for c in found:
+        print(f"  index {c['index']}: {c['kind']} {c['size'][0]}x{c['size'][1]}")
+    picks = default_picks(found, eyes, cfg)
+    sides = eye_sides(cfg)
+    win = "eyetrack validate"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    print("Opening live camera pictures...", flush=True)
+    live = LiveThumbs([c["index"] for c in found if c["kind"] in ("nir", "colour")]).start()
+    print("Camera screen ready: press a camera's number to change its role, ENTER to continue.", flush=True)
+    try:
+        while True:
+            for c in found:
+                img = live.frames.get(c["index"])
+                if img is not None:
+                    role = next((r for r, i in picks.items() if i == c["index"]), None)
+                    if role and cfg.get(f"{role}_camera", {}).get("flip"):    # show it as it will be recorded
+                        img = cv2.flip(img, -1)
+                    c["image"] = img
+            cv2.imshow(win, draw_picker(screen, found, picks, eyes, sides, need_scene))
+            key = cv2.waitKey(30) & 0xFF
+            if key in (ord("q"), 27):
+                return None
+            if key in (13, 10) and all(r in picks for r in ["eye", "eye2"][:eyes] + (["scene"] if need_scene else [])):
+                return picks
+            if ord("0") <= key <= ord("9") and any(c["index"] == key - ord("0") for c in found):
+                picks = cycle_role(picks, key - ord("0"), eyes)
+    finally:
+        live.stop()
+        cv2.destroyWindow(win)
+
+
+def draw_alignment_two(panels: list[tuple[str, np.ndarray, AlignState, float, tuple]], ready_for: float,
+                       all_ready: bool, screen) -> np.ndarray:
+    """Both eye cameras side by side, each with its own checks. panels: (title, eye view, state, fps, zone)."""
+    S = screen
+    img = canvas(S, 35)
+    img = text_block(img, ["Aim both eye cameras"], 36, 235, top=30)
+    col_w = S[0] // len(panels)
+    for i, (title, vis, st, fps, zone) in enumerate(panels):
+        ox = i * col_w + 30
+        w_max = col_w - 60
+        if vis is None:
+            img = text_block(img, [title, "no frames"], 26, 200, top=120, left=ox)
+            continue
+        h, w = vis.shape[:2]
+        scale = min(w_max / w, S[1] * 0.45 / h)
+        v = cv2.resize(vis, (int(w * scale), int(h * scale)))
+        vh, vw = v.shape[:2]
+        oy = 140
+        img[oy:oy + vh, ox:ox + vw] = v
+        zx0, zy0, zx1, zy1 = zone
+        cv2.rectangle(img, (ox + int(zx0 * vw), oy + int(zy0 * vh)), (ox + int(zx1 * vw), oy + int(zy1 * vh)),
+                      (80, 200, 80) if st.centred else (60, 60, 230), 2)
+        img = text_block(img, [title], 26, 235, top=oy - 40, left=ox)
+        rows = [("Pupil found", st.found), ("Inside the box", st.centred), ("Pupil size", st.size_ok),
+                (f"{fps:.0f} fps (>= 100)", st.fps_ok), (f"Tracked {100 * st.valid_fraction:.0f}% (>= 90%)",
+                                                        st.valid_fraction >= 0.9)]
+        y = oy + vh + 20
+        for label, ok in rows:
+            color = (90, 210, 90) if ok else (80, 80, 235)
+            cv2.circle(img, (ox + 10, y + 13), 8, color, -1, cv2.LINE_AA)
+            img = text_block(img, [label], 20, 220, top=y, left=ox + 28)
+            y += 34
+        img = text_block(img, textwrap.wrap(st.hint, 44), 20, 200, top=y + 6, left=ox)
+    status = ("Adjust until every check is green on both cameras" if not all_ready else
+              "Ready - press SPACE to start" if ready_for >= 2 else f"Hold still... {2 - ready_for:.1f} s")
+    img = text_block(img, [status], 28, 240, top=S[1] - 110)
+    return text_block(img, ["SPACE start   F start anyway   S swap left/right   Q quit"], 20, 150, top=S[1] - 60)
+
+
+def align_two_cameras(cfg: dict, screen=(1440, 900)) -> bool:
+    """Alignment screen for both eye cameras. S swaps which camera index is the left and which the right eye
+    (two identical cameras have no fixed order on macOS); the swap is written into cfg, so the recording uses it.
+    Returns True to start the protocol, False if the user quit."""
+    from .capture.camera import Camera
+    from .pipeline import eye_sides
+    from .pupil.detector import DetectorParams, detect_pupil, draw_result
+
+    base = DetectorParams.from_config(cfg["pupil"])
+    win = "eyetrack align"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+    def open_cams():
+        cams = {}
+        try:
+            for role in ("eye", "eye2"):
+                cams[role] = Camera.from_config(cfg[f"{role}_camera"], role).start()
+        except Exception:
+            for c in cams.values():
+                c.stop()
+            raise
+        return cams
+
+    cams = open_cams()
+    state = {r: {"recent": [], "counts": [], "last": -1, "vis": None, "st": AlignState(), "fps": 0.0}
+             for r in cams}
+    ready_since = None
+    try:
+        while True:
+            sides = eye_sides(cfg)
+            now = time.perf_counter()
+            for role, cam in cams.items():
+                s_ = state[role]
+                f = cam.latest()
+                if f is None or f.index == s_["last"]:
+                    continue
+                s_["last"] = f.index
+                s_["counts"] = [c for c in s_["counts"] if c[0] > now - 1.0] + [(now, cam.frame_count)]
+                span = s_["counts"][-1][0] - s_["counts"][0][0]
+                s_["fps"] = (s_["counts"][-1][1] - s_["counts"][0][1]) / span if span > 0.3 else 0.0
+                mirror = cfg[f"{role}_camera"].get("mirror_preview", False)
+                zone = mirror_zone(align_zone(cfg)) if mirror else align_zone(cfg)
+                params = dataclasses.replace(base, search_zone=zone) if base.search_zone else base
+                img = cv2.flip(f.image, 1) if mirror else f.image
+                r = detect_pupil(img, params)
+                s_["recent"] = [(t, v) for t, v in s_["recent"] if t > now - 2.0] + \
+                    [(now, bool(r.found and r.confidence >= 0.5))]
+                s_["st"] = assess_alignment(r, img.shape[:2], float(s_["fps"]), [v for _, v in s_["recent"]], zone=zone)
+                s_["vis"] = draw_result(img, r)
+                s_["zone"] = zone
+            all_ready = all(state[r]["st"].ready for r in cams)
+            ready_since = (ready_since or now) if all_ready else None
+            ready_for = now - ready_since if ready_since else 0.0
+            panels = sorted(((f"{sides[r].capitalize()} eye  ({r}, index {cfg[f'{r}_camera']['index']})",
+                              state[r]["vis"], state[r]["st"], state[r]["fps"], state[r].get("zone", align_zone(cfg)))
+                             for r in cams), key=lambda p: not p[0].startswith("Left"))   # left eye on the left
+            cv2.imshow(win, draw_alignment_two(panels, ready_for, all_ready, screen))
+            key = cv2.waitKey(2) & 0xFF
+            if key == ord("q"):
+                return False
+            if key == ord("f") or (key == ord(" ") and ready_for >= 2):
+                return True
+            if key == ord("s"):
+                for c in cams.values():
+                    c.stop()
+                a, b = cfg["eye_camera"]["index"], cfg["eye2_camera"]["index"]
+                cfg["eye_camera"]["index"], cfg["eye2_camera"]["index"] = b, a
+                print(f"Swapped: left/first eye camera is now index {b}, second eye camera index {a}")
+                cams = open_cams()
+                for s_ in state.values():
+                    s_.update(recent=[], counts=[], last=-1, vis=None, st=AlignState(), fps=0.0)
+                ready_since = None
+    finally:
+        for c in cams.values():
+            c.stop()
+        cv2.destroyWindow(win)
+
+
 # ---------------------------------------------------------------- analysis
 
 def _phases(markers: pd.DataFrame, end_s: float) -> pd.DataFrame:
@@ -555,22 +882,26 @@ def _phases(markers: pd.DataFrame, end_s: float) -> pd.DataFrame:
     return m
 
 
-def analyze(session: str | Path, cfg: dict | None = None) -> dict:
-    """cfg: the run's config (its `digit_span` block sets the digit-span cleaning); default config if None."""
+def analyze(session: str | Path, cfg: dict | None = None, eye_dir: str | Path | None = None) -> dict:
+    """cfg: the run's config (its `digit_span` block sets the digit-span cleaning); default config if None.
+    eye_dir: folder with one eye's processed results (default: the session folder, i.e. the first eye). For the
+    second eye pass <session>/eye2: trials and spoken answers still come from the session folder, and the report
+    is written to eye_dir."""
     session = Path(session)
+    d = Path(eye_dir) if eye_dir else session
     if cfg is None:
         from .config import load_config
         cfg = load_config()
-    summary = json.loads((session / "metrics_summary.json").read_text())
-    pupil = pd.read_csv(session / "pupil.csv")
-    markers = pd.read_csv(session / "markers_s.csv")
-    blinks = pd.read_csv(session / "blinks.csv")
-    sacc = pd.read_csv(session / "saccades.csv")
-    fix = pd.read_csv(session / "fixations.csv")
-    ep_path = session / "pupil_epochs_summary.csv"
+    summary = json.loads((d / "metrics_summary.json").read_text())
+    pupil = pd.read_csv(d / "pupil.csv")
+    markers = pd.read_csv(d / "markers_s.csv")
+    blinks = pd.read_csv(d / "blinks.csv")
+    sacc = pd.read_csv(d / "saccades.csv")
+    fix = pd.read_csv(d / "fixations.csv")
+    ep_path = d / "pupil_epochs_summary.csv"
     epochs = pd.read_csv(ep_path) if ep_path.exists() else pd.DataFrame(columns=["label"])
     ph = _phases(markers, float(pupil.t_s.max()))
-    long_ep = pd.read_csv(session / "pupil_epochs.csv") if (session / "pupil_epochs.csv").exists() else None
+    long_ep = pd.read_csv(d / "pupil_epochs.csv") if (d / "pupil_epochs.csv").exists() else None
 
     def window(label):
         return [(r.t_s, r.end_s) for r in ph.itertuples() if r.label == label]
@@ -660,7 +991,7 @@ def analyze(session: str | Path, cfg: dict | None = None) -> dict:
                             "solve_speech_onset_s", "measured_to_s", "baseline_px", "mean_change_pct",
                             "max_change_pct", "t_max_s", "valid_fraction")
                 if c in tasks]
-        tasks[cols].to_csv(session / "arithmetic_trials.csv", index=False)
+        tasks[cols].to_csv(d / "arithmetic_trials.csv", index=False)
     out["arithmetic"] = {"dilation_from": "correct answers; trials with early talking measured up to the speech"
                          if scored else "all trials"}
     for lab in LEVELS:
@@ -701,9 +1032,9 @@ def analyze(session: str | Path, cfg: dict | None = None) -> dict:
             talked = span.spoke_during_hold.astype(str).eq("True") & ~span.rejected.astype(bool)
             span.loc[talked, "rejected"] = True
             span.loc[talked, "reason"] = "spoke during the hold"
-        span.to_csv(session / "span_trials_pupil.csv", index=False)
+        span.to_csv(d / "span_trials_pupil.csv", index=False)
     elif len(span):
-        span.to_csv(session / "span_trials_pupil.csv", index=False)
+        span.to_csv(d / "span_trials_pupil.csv", index=False)
     out["digit_span"] = {}
     for lab in SPAN_LEVELS:
         lv = span[span.label == lab] if len(span) else span
@@ -746,9 +1077,9 @@ def analyze(session: str | Path, cfg: dict | None = None) -> dict:
         "good" if out["blinks"]["hit_rate"] >= 0.9 else "partial" if out["blinks"]["hit_rate"] >= 0.6 else "poor",
     }
     from .calibration.eye_radius import measure_radius
-    out["eye_radius"] = measure_radius(session, cfg)
+    out["eye_radius"] = measure_radius(session, cfg, d)
     out["eye_model_warning"] = summary.get("eye_model_warning")
-    (session / "validation_report.json").write_text(json.dumps(out, indent=2))
+    (d / "validation_report.json").write_text(json.dumps(out, indent=2))
     return out
 
 
@@ -994,15 +1325,45 @@ def _start_mic():
 
 def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, process_after: bool = True,
         parts=None, trials_per_level: int | None = None, seed: int | None = None, use_mic: bool = True,
-        inset: bool = True, effort: str = "digit_span"):
-    """parts: which parts to run (default: every part, with `effort` as the mental-effort task)."""
+        inset: bool = True, effort: str = "digit_span", eyes: int | None = None,
+        eye_index: int | None = None, eye2_index: int | None = None, scan_cameras: bool = True,
+        scene_index: int | None = None):
+    """parts: which parts to run (default: every part, with `effort` as the mental-effort task).
+    eyes: 1 (eye camera) or 2 (eye camera = left, eye2 camera = right); None asks on a start screen.
+    eye_index, eye2_index: camera indices to use. Otherwise the cameras are scanned and picked on screen
+    (scan_cameras), or taken from the config. scene_index: also record this scene camera; the picker can
+    choose one too. The scene video is saved with the session but not used by the report."""
     from .capture.recorder import record
-    from .pipeline import process
+    from .pipeline import eye_sides, process
 
+    cfg = copy.deepcopy(cfg)        # the two-eye alignment screen can swap the camera indices
+    if eyes is None:
+        eyes = choose_eyes(cfg, screen)
+        if eyes is None:
+            print("Cancelled.")
+            return None
+    given = {"eye": eye_index, "eye2": eye2_index, "scene": scene_index}
+    need = ["eye", "eye2"][:eyes]
+    for role, idx in given.items():
+        if idx is not None:
+            cfg.setdefault(f"{role}_camera", {})["index"] = idx
+    use_scene = scene_index is not None
+    if scan_cameras and any(given[r] is None for r in need):
+        picks = pick_cameras(cfg, screen, eyes)
+        if picks is None:
+            print("Cancelled.")
+            return None
+        for role, idx in picks.items():
+            cfg[f"{role}_camera"]["index"] = idx
+        use_scene = "scene" in picks
+    chosen = {r: cfg[f"{r}_camera"]["index"] for r in need + (["scene"] if use_scene else [])}
+    sides_ = eye_sides(cfg)
+    names_ = {**{r: sides_[r] if eyes == 2 else "eye" for r in need}, "scene": "scene"}
+    print("Cameras: " + ", ".join(f"{names_[r]} = index {i}" for r, i in chosen.items()))
     default_run = not parts
     parts = tuple(parts) if parts else tuple(p for p in ALL_PARTS if p not in EFFORT_PARTS or p == effort)
     voice = DigitVoice() if "digit_span" in parts else None   # ~5 s to render, so before the alignment screen
-    if align and not align_camera(cfg, screen):
+    if align and not (align_two_cameras(cfg, screen) if eyes == 2 else align_camera(cfg, screen)):
         print("Alignment cancelled.")
         return None
     trials = arithmetic_trials(trials_per_level or (1 if short else 2), seed)
@@ -1012,9 +1373,14 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
     print(f"Protocol: {display.total_s / 60:.1f} min")
     name = "validate" if default_run and effort == "digit_span" else "validate_" + "_".join(
         parts if not default_run else (effort,))
+    if eyes == 2:
+        name += "_2eyes"
+    if use_scene:
+        name += "_scene"
     mic = _start_mic() if use_mic and any(p in parts for p in EFFORT_PARTS) else None
     try:
-        session = record(cfg, name=name, use_scene=False, preview=False, display=display)
+        mode = {(1, False): "1", (2, False): "2eyes", (1, True): "2", (2, True): "3"}[(eyes, use_scene)]
+        session = record(cfg, name=name, use_scene=use_scene, preview=False, display=display, mode=mode)
     finally:
         if mic is not None:
             mic.__exit__(None, None, None)
@@ -1033,6 +1399,8 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
         mic.save(session / "audio.wav")
         (session / "audio_meta.json").write_text(json.dumps({"t0_ns": mic.t0_ns, "sample_rate": mic.sr,
                                                              "clock": "time.perf_counter_ns"}))
+    print("To use these cameras without picking, add to config/local.yaml:  " +
+          "  ".join(f"{r}_camera: {{index: {i}}}" for r, i in chosen.items()))
     if not process_after:
         return session
     pcfg = copy.deepcopy(cfg)
@@ -1044,7 +1412,16 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
         score_span(session)
     result = analyze(session, pcfg)
     lines = report_lines(result)
-    print("\n".join(["", "Validation report", *lines, f"Saved to {session / 'validation_report.json'}"]))
+    saved = [session / "validation_report.json"]
+    if eyes == 2 and (session / "eye2" / "metrics_summary.json").exists():
+        sides = eye_sides(pcfg)
+        result2 = analyze(session, pcfg, eye_dir=session / "eye2")
+        saved.append(session / "eye2" / "validation_report.json")
+        lines = ([f"{sides['eye'].capitalize()} eye (eye camera)"] + ["  " + x for x in lines] +
+                 [f"{sides['eye2'].capitalize()} eye (eye2 camera)"] + ["  " + x for x in report_lines(result2)])
+        if (session / "both_eyes.csv").exists():
+            saved.append(session / "both_eyes.csv")
+    print("\n".join(["", "Validation report", *lines, "Saved to " + ", ".join(str(x) for x in saved)]))
     win = "eyetrack validation report"
     img = text_block(canvas(screen, 245), ["Validation report"], 40, 20, top=90)
     img = text_block(img, lines + ["", "Press any key to close"], 24, 30, top=190, left=80, spacing=2.0)

@@ -299,3 +299,95 @@ def test_targets_part_shows_each_dot_once_where_targets_csv_says():
     img = d.frame(d.starts[i] + 1.0)[0]
     x, y = int(TARGET_POINTS[k][0] * 720), int(TARGET_POINTS[k][1] * 450)
     assert img[y, x + 8].max() < 40 and img[10, 10].max() > 100      # dark dot on grey
+
+
+def test_two_eye_session_reports_each_eye_and_pairs_frames_left_right(tmp_path):
+    import shutil
+    from eyetrack.protocol import AlignState, draw_alignment_two, draw_choose_eyes
+    session = _write_session(tmp_path)
+    # second eye camera: the same eye video, its frames stamped 3 ms later (cameras aren't triggered together)
+    shutil.copy(session / "eye.avi", session / "eye2.avi")
+    ts = pd.read_csv(session / "eye_ts.csv")
+    ts.assign(t_ns=ts.t_ns + 3_000_000).to_csv(session / "eye2_ts.csv", index=False)
+    t0 = 10**12
+    markers = [(0.1, "baseline"), (1.8, "blink_cue"), (2.4, "blink_wait"), (3.8, "blink_cue"), (4.4, "lights_on")]
+    pd.DataFrame({"t_ns": [int(t0 + t * 1e9) for t, _ in markers], "label": [l for _, l in markers]}).to_csv(
+        session / "markers.csv", index=False)
+    cfg = load_config()
+    cfg["pupil_size"]["epoch_labels"] = EPOCH_LABELS
+    summary = process(session, cfg)
+    assert summary["both_eyes"]
+    both = pd.read_csv(session / "both_eyes.csv")
+    for c in ["t_s", "part", "left_t_ns", "left_frame_index", "left_diameter_px", "left_valid",
+              "right_t_ns", "right_t_s", "right_frame_index", "right_diameter_px", "right_valid", "dt_ms"]:
+        assert c in both, c
+    assert both.dt_ms.dropna().between(2.9, 3.1).mean() > 0.99
+    assert (both.right_t_ns - both.left_t_ns)[both.right_t_ns > 0].eq(3_000_000).all()
+    assert both.loc[both.t_s.between(2.5, 3.5), "part"].eq("blink_wait").all()
+    left, right = analyze(session, cfg), analyze(session, cfg, eye_dir=session / "eye2")
+    assert left["blinks"]["detected_after_cue"] == right["blinks"]["detected_after_cue"] == 2
+    assert (session / "eye2" / "validation_report.json").exists()
+    # the screens draw without a camera or a window
+    assert draw_choose_eyes((720, 450), 0, 2).shape == (450, 720, 3)
+    vis = np.zeros((400, 640, 3), np.uint8)
+    img = draw_alignment_two([("Left eye", vis, AlignState(), 120.0, (0.25, 0.2, 0.75, 0.8)),
+                              ("Right eye", None, AlignState(), 0.0, (0.25, 0.2, 0.75, 0.8))], 0.0, False, (1440, 900))
+    assert img.shape == (900, 1440, 3)
+
+
+def test_camera_picker_prefers_the_nir_cameras_and_cycles_roles():
+    from eyetrack.protocol import cycle_role, default_picks, draw_picker
+    cfg = load_config()
+    grey = np.full((400, 640, 3), 90, np.uint8)
+    colour = np.zeros((720, 1280, 3), np.uint8)
+    colour[..., 2] = 200
+    found = [{"index": 0, "size": (1280, 720), "kind": "colour", "image": colour},    # front camera at 0
+             {"index": 1, "size": (640, 400), "kind": "nir", "image": grey},
+             {"index": 3, "size": (640, 400), "kind": "nir_black", "image": grey * 0}]
+    assert default_picks(found, 2, cfg) == {"eye": 1, "eye2": 3}
+    assert default_picks(found, 1, cfg) == {"eye": 1}
+    # with no NIR camera, fall back to the configured index only if a camera opened there
+    assert default_picks(found[:1], 1, cfg) == {"eye": 0}
+    assert default_picks([], 1, cfg) == {}
+    p = cycle_role({"eye": 1, "eye2": 3}, 0, 2)         # 0: not used -> first eye, taking it from camera 1
+    assert p == {"eye": 0, "eye2": 3}
+    p = cycle_role(p, 0, 2)                             # 0: first eye -> second eye
+    assert p == {"eye2": 0}
+    p = cycle_role(p, 0, 2)                             # second eye -> scene
+    assert p == {"scene": 0}
+    assert cycle_role(p, 0, 2) == {}                    # -> not used
+    assert cycle_role({}, 1, 1) == {"eye": 1} and cycle_role({"eye": 1}, 1, 1) == {"scene": 1}
+    assert cycle_role({"scene": 1}, 1, 1) == {}
+    sides = {"eye": "left", "eye2": "right"}
+    assert draw_picker((1440, 900), found, {"eye": 0}, 2, sides).shape == (900, 1440, 3)
+    assert draw_picker((1440, 900), found, {"eye": 1, "scene": 0}, 1, sides).shape == (900, 1440, 3)
+    assert draw_picker((1440, 900), found, {"eye": 1}, 1, sides, need_scene=True).shape == (900, 1440, 3)
+
+
+def test_picker_suggests_the_configured_scene_camera_unless_an_eye_has_it():
+    from eyetrack.protocol import default_picks
+    cfg = load_config()
+    grey = np.full((400, 640, 3), 90, np.uint8)
+    found = [{"index": 0, "size": (1280, 720), "kind": "colour", "image": grey},
+             {"index": 1, "size": (640, 400), "kind": "nir", "image": grey}]
+    cfg["scene_camera"]["index"] = 0
+    assert default_picks(found, 1, cfg) == {"eye": 1, "scene": 0}
+    cfg["scene_camera"]["index"] = 1                    # an NIR camera: that's an eye, not a scene camera
+    assert default_picks(found, 1, cfg) == {"eye": 1}
+    found.append({"index": 2, "size": (1920, 1080), "kind": "nir", "image": grey})   # dim colour webcam
+    cfg["scene_camera"]["index"] = 2
+    assert default_picks(found, 1, cfg) == {"eye": 1, "scene": 2}
+    found[-1]["kind"] = "black"                         # no picture: don't suggest it
+    assert default_picks(found, 1, cfg) == {"eye": 1}
+    cfg["scene_camera"]["index"] = 4                    # nothing opened there
+    assert default_picks(found, 1, cfg) == {"eye": 1}
+
+
+def test_live_views_are_hidden_only_during_the_light_test():
+    from eyetrack.protocol import INSET_HIDDEN, ProtocolDisplay, build_steps
+    d = ProtocolDisplay(build_steps(short=True), inset=True)
+    labels = {s.label for s in d.steps}
+    assert d.inset_hidden == INSET_HIDDEN == {"lights_on", "lights_off"}
+    assert INSET_HIDDEN <= labels                       # both are real step labels
+    light_steps = {s.label for s in d.steps if s.label in INSET_HIDDEN}
+    assert light_steps == {"lights_on", "lights_off"}   # and only the light test uses them

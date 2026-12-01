@@ -26,7 +26,7 @@ eye_camera:
 # camera with that ID. macOS gives no stable way to tell two identical cameras apart, so check which index is
 # which eye in `eyetrack ui` (Scan cameras) or `eyetrack preview` after plugging them in.
 eye2_camera:
-  index: 2
+  index: 1
   side: right           # eye_camera is the left eye in two-eye mode; used for labels only
   width: 640
   height: 400
@@ -43,7 +43,7 @@ eye2_camera:
   mirror_preview: true
 
 scene_camera:
-  index: 1              # forward-facing (scene) camera
+  index: 2              # forward-facing (scene) camera
   width: 1280           # 16:9 mode of a 1080p UVC webcam; 640x480 for 4:3 cameras
   height: 720
   fps: 30

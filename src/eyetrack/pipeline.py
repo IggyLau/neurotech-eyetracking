@@ -306,6 +306,10 @@ def process(path: str | Path, cfg: dict, calibration: str | Path | None = None,
     fixations.to_csv(out / "fixations.csv", index=False)
     if len(markers):
         markers.to_csv(out / "markers_s.csv", index=False)
+    if eye == "eye":
+        both = write_both_eyes(inp, pupil, t0_ns, markers, cfg)
+        if both is not None:
+            summary["both_eyes"] = str(both)
     if len(epoch_summary):
         epochs.to_csv(out / "pupil_epochs.csv", index=False)
         epoch_summary.to_csv(out / "pupil_epochs_summary.csv", index=False)
@@ -346,6 +350,66 @@ def _second_eye(inp: dict, t0_ns: int) -> pd.DataFrame | None:
     p2 = pd.read_csv(p)
     p2["t_s"] = p2.t_s + (t0_2 - t0_ns) / 1e9
     return p2
+
+
+BOTH_EYES_COLS = ["frame_index", "t_s", "found", "valid", "in_blink", "confidence", "cx", "cy",
+                  "diameter_px", "diameter_clean_px", "yaw_deg", "pitch_deg"]
+
+
+def eye_sides(cfg: dict) -> dict:
+    """{"eye": "left"/"right", "eye2": ...}: eye2_camera.side says which eye the second camera sees (right by
+    default), and the first eye camera is the other one."""
+    s2 = cfg.get("eye2_camera", {}).get("side", "right")
+    return {"eye": "left" if s2 == "right" else "right", "eye2": s2}
+
+
+def _frame_t_ns(ts_path, frames: np.ndarray) -> np.ndarray:
+    ts = pd.read_csv(ts_path).t_ns.to_numpy(np.int64)
+    return ts[np.clip(frames, 0, len(ts) - 1)]
+
+
+def write_both_eyes(inp: dict, pupil: pd.DataFrame, t0_ns: int, markers: pd.DataFrame, cfg: dict) -> Path | None:
+    """both_eyes.csv: the left and right eye side by side on one clock, one row per frame of the first eye.
+
+    t_s is seconds since the first eye's first frame, the same clock as pupil.csv and markers_s.csv. Each eye
+    also keeps its own capture time: <side>_t_ns is the raw time.perf_counter_ns stamp of that eye's frame, and
+    the second eye's <side>_t_s is its frame time on the shared clock. The other eye's nearest frame is paired if it is within
+    1.5 frame intervals (the two cameras aren't triggered together, so pairs are up to ~4 ms apart at 120 fps);
+    dt_ms says how far apart each pair is. part is the protocol step running at that time, from the markers.
+    """
+    p2 = _second_eye(inp, t0_ns)
+    if p2 is None or not len(pupil) or not inp.get("eye_ts") or not Path(inp["eye_ts"]).exists():
+        return None
+    sides = eye_sides(cfg)
+    a, b = sides["eye"], sides["eye2"]
+    cols = [c for c in BOTH_EYES_COLS if c != "t_s" and c in pupil and c in p2]
+    t = pupil.t_s.to_numpy()
+    out = pd.DataFrame({"t_s": t})
+    if len(markers):
+        m = markers.sort_values("t_s")
+        k = np.searchsorted(m.t_s.to_numpy(), t, side="right") - 1
+        out["part"] = np.where(k >= 0, m.label.to_numpy()[np.clip(k, 0, None)], "")
+    out[f"{a}_t_ns"] = _frame_t_ns(inp["eye_ts"], pupil.frame_index.to_numpy())
+    for c in cols:
+        out[f"{a}_{c}"] = pupil[c].to_numpy()
+    # nearest frame of the other eye
+    t2 = p2.t_s.to_numpy()
+    dt = float(np.median(np.diff(t2))) if len(t2) > 1 else 0.01
+    hi = np.clip(np.searchsorted(t2, t), 0, len(t2) - 1)
+    lo = np.clip(hi - 1, 0, len(t2) - 1)
+    j = np.where(np.abs(t2[lo] - t) <= np.abs(t2[hi] - t), lo, hi)
+    near = np.abs(t2[j] - t) <= 1.5 * dt
+    r2 = p2.iloc[j].reset_index(drop=True)
+    out[f"{b}_t_ns"] = np.where(near, _frame_t_ns(inp["eye2_ts"], r2.frame_index.to_numpy()), -1)
+    out[f"{b}_t_s"] = np.where(near, t2[j], np.nan)
+    for c in cols:
+        out[f"{b}_{c}"] = np.where(near, r2[c], -1) if c == "frame_index" else r2[c].where(near).to_numpy()
+    out["dt_ms"] = np.where(near, (t2[j] - t) * 1000, np.nan).round(2)
+    out[f"{b}_t_ns"] = out[f"{b}_t_ns"].astype(np.int64)
+    path = Path(inp["session"]) / "both_eyes.csv"
+    out.to_csv(path, index=False)
+    print(f"  wrote {path.name}: {a} = eye.avi, {b} = eye2.avi, {near.mean():.0%} of frames paired")
+    return path
 
 
 def scene_gaze(cal: Calibration, inp: dict, pupil: pd.DataFrame, good: np.ndarray, t0_ns: int,
@@ -465,6 +529,14 @@ def calibrate_from_session(session: str | Path, cfg: dict, check_with: str | Pat
         cal_pts = target_points(markers, pupil, tr, "cal", settle, marker_for_label=marker_for_label)
         val_pts = target_points(markers, pupil, tr, "val", settle, marker_for_label=marker_for_label)
         cal_pts.to_csv(rinp["dir"] / "calibration_points.csv", index=False)
+        if len(cal_pts) == 0 and existing is None:
+            frames_with_marker = track.frame_index.nunique() if len(track) else 0
+            raise SystemExit(
+                f"No calibration points for the {role} camera. The scene camera found a marker in "
+                f"{frames_with_marker} of {len(scene_t) if scene_t is not None else '?'} frames, and the pupil was "
+                f"valid in {pupil.valid.mean():.0%} of eye frames. If either is near zero, check that the right camera "
+                f"has each role (eye.avi should show the eye, scene.avi the screen or board), that the scene camera "
+                f"sees the targets (not over-exposed), and that the pupil is tracked.")
         points[role] = (cal_pts, val_pts)
         info = {"calibration_targets": len(cal_pts), "accuracy_targets": len(val_pts)}
 

@@ -40,8 +40,10 @@ class TargetSequence:
     """Callable display for recorder.record(): returns (image, label) per tick, or None when done."""
 
     def __init__(self, points, labels=None, screen=(1440, 900), dwell_s=2.0, dict_name="DICT_4X4_50",
-                 lead_in_s=2.0):
+                 lead_in_s=2.0, camera_insets: bool = True):
         self.points = points
+        self.camera_insets = camera_insets     # recorder draws live scene + eye views (capture/insets.py)
+        self.target_y = None                   # current target's height (0-1), so the views avoid it
         self.labels = labels or [f"cal_{i}" for i in range(len(points))]
         self.w, self.h = screen
         self.dwell = dwell_s
@@ -58,6 +60,7 @@ class TargetSequence:
         if i >= len(self.points):
             return None
         nx, ny = self.points[i]
+        self.target_y = ny
         mh, mw = self.marker.shape[:2]
         x = int(np.clip(nx * self.w - mw / 2, 0, self.w - mw))
         y = int(np.clip(ny * self.h - mh / 2, 0, self.h - mh))

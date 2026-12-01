@@ -35,14 +35,21 @@ physical.
 Run it from Terminal.app. First set screen brightness high and fixed (auto-brightness, True Tone
 and Night Shift off), keep room lighting constant, and sit ~57 cm from the screen.
 
-1. **Aim the camera.** A live eye view with a target box. Five checks must all be green for 2 s:
+1. **Pick the cameras.** Every run starts with a screen of every camera found, each with a live picture.
+   Press a camera's number to cycle its role: not used, eye (left and right eye with `--eyes 2`), scene.
+   ENTER needs every eye picked. A scene camera is optional; if you pick one, its video is saved with the
+   session (`scene.avi`) but the report doesn't use it. Camera numbers change when you replug, so check the
+   pictures, not the numbers. `--eye-index` (and `--scene-index`) skip the screen.
+2. **Aim the camera.** A live eye view with a target box. Five checks must all be green for 2 s:
    pupil found (confidence ≥ 0.7), inside the box, a sensible size, ≥ 100 fps, tracked ≥ 90% of
    the last 2 s. Hints say what to adjust. SPACE starts; F starts anyway. The detector only accepts a
    pupil centred inside the box (`pupil.search_zone`), so dark hair or the glasses frame at the image
    edge can't be taken for the pupil. If the pupil drifts out of the box, it's reported as lost.
-2. **The protocol** runs full screen and is recorded as one session (`data/<date>_validate/`), with
-   a marker at every step. A small live eye view with the target box sits in the bottom-right corner, so
-   you can check the camera hasn't moved. It adds a little light to the screen; `--no-inset` hides it.
+3. **The protocol** runs full screen and is recorded as one session (`data/<date>_validate/`), with
+   a marker at every step. Small live views of the picked cameras sit along the bottom-right corner: the
+   eye with its target box in the corner, the scene camera (and the second eye) to its left. They let you
+   check nothing has moved. They're hidden during the light test, because they add light to the screen;
+   `--no-inset` hides them for the whole run.
 
    | Part | Screen | Duration | Paradigm |
    |---|---|---|---|
@@ -102,7 +109,7 @@ and Night Shift off), keep room lighting constant, and sit ~57 cm from the scree
    means the pupil is near the edge, lost, or the camera has stopped (see [realtime.md](realtime.md)). If it
    stays red, press Q and re-aim rather than finishing the session.
 
-3. **The report** appears on screen and is saved as `validation_report.json`: light-reflex
+4. **The report** appears on screen and is saved as `validation_report.json`: light-reflex
    constriction and timing, digit-span dilation at each list length (mean ± standard error) and how
    many lists were recalled, pupil noise at rest, cued blinks detected, reading fixation and saccade
    figures, and signal quality.

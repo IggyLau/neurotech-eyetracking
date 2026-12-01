@@ -33,19 +33,20 @@ def target_directions(points: np.ndarray, screen_px: tuple[int, int], width_cm: 
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
 
-def measure_radius(session: str | Path, cfg: dict) -> dict | None:
+def measure_radius(session: str | Path, cfg: dict, eye_dir: str | Path | None = None) -> dict | None:
     """Radius from a session's target fixations, or None if it has no targets part.
 
     Needs screen.width_cm in the config; without it the result says so instead of guessing.
     """
     session = Path(session)
     tpath = session / "targets.csv"
+    d = Path(eye_dir) if eye_dir else session      # per-eye results (eye_dir = <session>/eye2 for the second eye)
     if not tpath.exists():
         return None
     targets = pd.read_csv(tpath)
-    markers = pd.read_csv(session / "markers_s.csv").sort_values("t_s").reset_index(drop=True)
-    pupil = pd.read_csv(session / "pupil.csv")
-    em = json.loads((session / "metrics_summary.json").read_text()).get("eye_model")
+    markers = pd.read_csv(d / "markers_s.csv").sort_values("t_s").reset_index(drop=True)
+    pupil = pd.read_csv(d / "pupil.csv")
+    em = json.loads((d / "metrics_summary.json").read_text()).get("eye_model")
     scr = cfg.get("screen", {})
     out: dict = {"targets": len(targets), "radius_px": None}
     if not em:

@@ -113,8 +113,22 @@ def cmd_record(args, cfg):
            backend=args.backend, mode=args.mode)
 
 
+def pick_into_cfg(cfg, screen, eyes: int, need_scene: bool):
+    """Camera picker screen; writes the chosen indices into cfg. Exits if the user quits."""
+    from .protocol import pick_cameras
+    picks = pick_cameras(cfg, screen, eyes=eyes, need_scene=need_scene)
+    if picks is None:
+        raise SystemExit("Cancelled.")
+    for role, idx in picks.items():
+        cfg[f"{role}_camera"]["index"] = idx
+    print("Cameras: " + ", ".join(f"{r} = index {i}" for r, i in picks.items()), flush=True)
+
+
 def cmd_preview(args, cfg):
     from .capture.multiview import preview
+    if not args.no_pick:
+        pick_into_cfg(cfg, tuple(args.screen), eyes=2 if args.mode in ("2eyes", "3") else 1,
+                      need_scene=args.mode in ("2", "3"))
     preview(cfg, args.mode, calibration=args.calibration)
 
 
@@ -178,6 +192,8 @@ def cmd_calibrate(args, cfg):
     else:
         if args.mode in ("1", "2eyes"):
             raise SystemExit("Calibration needs the scene camera: use --mode 2 or --mode 3.")
+        if not args.no_pick:
+            pick_into_cfg(cfg, tuple(args.screen), eyes=2 if args.mode == "3" else 1, need_scene=True)
         if args.board:
             from .calibration.board import BoardSequence
             b = cfg["calibration"]["board"]
@@ -187,7 +203,7 @@ def cmd_calibrate(args, cfg):
             labels = ([f"cal_{i}" for i in range(len(CALIBRATION_POINTS))] +
                       [f"val_{i}" for i in range(len(VALIDATION_POINTS))])
             seq = TargetSequence(CALIBRATION_POINTS + VALIDATION_POINTS, labels, tuple(args.screen), args.dwell or 2.0,
-                                 dict_name=cfg["calibration"]["aruco_dict"])
+                                 dict_name=cfg["calibration"]["aruco_dict"], camera_insets=not args.no_views)
         name = "calibration_check" if args.check_with else "calibration"
         session = record(cfg, name=name, display=seq, mode=args.mode or "2")
     calibrate_from_session(session, cfg, check_with=args.check_with)
@@ -236,7 +252,8 @@ def cmd_validate(args, cfg):
     from .protocol import run
     run(cfg, tuple(args.screen), align=not args.skip_align, short=args.short, process_after=not args.no_process,
         parts=args.only or None, trials_per_level=args.trials_per_level, seed=args.seed, use_mic=not args.no_mic,
-        inset=not args.no_inset, effort=args.effort)
+        inset=not args.no_inset, effort=args.effort, eyes=args.eyes, eye_index=args.eye_index,
+        eye2_index=args.eye2_index, scan_cameras=not args.no_scan, scene_index=args.scene_index)
 
 
 def cmd_answer_test(args, cfg):
@@ -286,6 +303,9 @@ def main(argv=None):
     s.add_argument("--mode", choices=list(MODES), default="3")
     s.add_argument("--calibration", metavar="CALIBRATION_JSON",
                    help="draw each eye's eyeball and gaze ray, using the eye models in this calibration.json")
+    s.add_argument("--screen", type=int, nargs=2, default=[1440, 900], metavar=("W", "H"))
+    s.add_argument("--no-pick", action="store_true",
+                   help="skip the camera picker and use the camera indices in the config")
     s.set_defaults(func=cmd_preview)
 
     s = sub.add_parser("dashboard", help="live camera health: frame rate, drops, brightness; pupil, confidence "
@@ -330,6 +350,10 @@ def main(argv=None):
                    help="score an existing calibration on this session instead of fitting (parallax check)")
     s.add_argument("--screen", type=int, nargs=2, default=[1440, 900], metavar=("W", "H"))
     s.add_argument("--dwell", type=float, help="seconds per target (default 2 on screen, calibration.board.dwell_s)")
+    s.add_argument("--no-pick", action="store_true",
+                   help="skip the camera screen and use the indices in the config")
+    s.add_argument("--no-views", action="store_true",
+                   help="screen targets: hide the live scene and eye camera views along the screen edge")
     s.set_defaults(func=cmd_calibrate)
 
     s = sub.add_parser("process", help="compute pupil, blink, saccade/fixation (and gaze) metrics")
@@ -363,8 +387,16 @@ def main(argv=None):
                                         "protocol, then a report")
     s.add_argument("--screen", type=int, nargs=2, default=[1440, 900], metavar=("W", "H"))
     s.add_argument("--skip-align", action="store_true", help="go straight to the protocol")
+    s.add_argument("--eyes", type=int, choices=[1, 2],
+                   help="1 = one eye camera, 2 = both (eye camera left, eye2 camera right); default: ask on the start screen")
+    s.add_argument("--eye-index", type=int, help="camera index of the (left) eye camera; skips the camera picker")
+    s.add_argument("--eye2-index", type=int, help="camera index of the right eye camera")
+    s.add_argument("--scene-index", type=int,
+                   help="also record this scene camera (the picker can choose one too); saved, not analysed")
+    s.add_argument("--no-scan", action="store_true",
+                   help="don't scan for cameras; use the indices in the config")
     s.add_argument("--no-inset", action="store_true",
-                   help="hide the live eye view in the bottom-right corner (it adds a little screen light)")
+                   help="hide the live camera views in the bottom-right corner (always hidden during the light test)")
     s.add_argument("--short", action="store_true", help="fewer repetitions (~2.5 min) for a quick try")
     s.add_argument("--no-process", action="store_true", help="only record")
     s.add_argument("--effort", choices=["digit_span", "arithmetic"], default="digit_span",

@@ -101,9 +101,15 @@ def detect_all_markers(scene_video: str | Path, dict_name: str = "DICT_4X4_50") 
             break
         corners, ids, _ = detector.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
         if ids is not None:
+            # One position per marker id: the largest copy. A smaller copy of the same marker (a reflection, or
+            # the scene view shown on the calibration screen) would otherwise be blended into the target position.
+            best = {}
             for c, mid in zip(corners, ids.ravel()):
-                x, y = c[0].mean(axis=0)
-                rows.append({"frame_index": i, "marker_id": int(mid), "marker_x": float(x), "marker_y": float(y)})
+                area = cv2.contourArea(c[0].astype(np.float32))
+                if area > best.get(int(mid), (-1.0, None))[0]:
+                    best[int(mid)] = (area, c[0].mean(axis=0))
+            for mid, (_, (x, y)) in best.items():
+                rows.append({"frame_index": i, "marker_id": mid, "marker_x": float(x), "marker_y": float(y)})
         i += 1
     cap.release()
     return pd.DataFrame(rows, columns=["frame_index", "marker_id", "marker_x", "marker_y"])

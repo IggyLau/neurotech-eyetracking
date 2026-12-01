@@ -170,3 +170,117 @@ def test_preview_draws_gaze_ray_from_calibration_eye_models(board_session):
     with_ray = draw_eye(img, r, models["eye"])
     assert (with_ray != plain).any()                               # eyeball and ray drawn
     assert (draw_eye(img, r, models["eye"], min_confidence=1.1) != plain).any()   # outline even when untrusted
+
+
+def test_preview_puts_live_gaze_on_the_scene(board_session):
+    from eyetrack.calibration.scene import Calibration
+    from eyetrack.capture.multiview import draw_scene_gaze, eye_gaze
+    from eyetrack.pipeline import calibrate_from_session
+    from eyetrack.pupil.detector import DetectorParams, detect_pupil
+    from synthetic import gaze_to_eye_image
+    session, _ = board_session
+    cfg = load_config()
+    if not (session / "calibration.json").exists():
+        calibrate_from_session(session, cfg)
+    cal = Calibration.load(session / "calibration.json")
+    params = DetectorParams.from_config(cfg["pupil"])
+    mounts = {"eye": {"center": (320, 200), "radius": 110, "pitch": 20, "yaw": 0},     # as in write_board_session
+              "eye2": {"center": (300, 190), "radius": 125, "pitch": 30, "yaw": -8}}
+    ax, ay = 6.0, -5.0                                   # gaze angles inside the calibrated range
+    truth = (640 + 700 * np.tan(np.radians(ax)), 360 + 700 * np.tan(np.radians(ay)))
+    gaze = {}
+    for role, mount in mounts.items():
+        r = detect_pupil(gaze_to_eye_image(ax, ay, mount), params)
+        gaze[role] = eye_gaze(cal, role, r, cfg["pupil"]["min_confidence"], 640)
+        assert np.hypot(gaze[role][0] - truth[0], gaze[role][1] - truth[1]) < 15
+    untrusted = detect_pupil(np.full((400, 640, 3), 150, np.uint8), params)
+    assert np.isnan(eye_gaze(cal, "eye", untrusted, 0.5, 640)).all()
+    scene = np.full((720, 1280, 3), 170, np.uint8)
+    out = draw_scene_gaze(scene, gaze, cal.scene_size)
+    x, y = int(truth[0]), int(truth[1])
+    assert (out[y - 25:y + 25, x - 25:x + 25] != 170).any() and (scene == 170).all()   # drawn on a copy
+    half = draw_scene_gaze(np.full((360, 640, 3), 170, np.uint8), gaze, cal.scene_size)  # scene now at half size
+    assert (half[y // 2 - 15:y // 2 + 15, x // 2 - 15:x // 2 + 15] != 170).any()
+
+
+def _fake_cams(scene_img, eye_img):
+    from types import SimpleNamespace
+    cam = lambda img: SimpleNamespace(latest=lambda: SimpleNamespace(index=1, image=img))
+    return {"eye": cam(eye_img), "eye2": cam(eye_img), "scene": cam(scene_img)}
+
+
+def _filmed_screen(screen):
+    """Rough scene-camera view of the laptop: the screen shrunk into the middle of a 1280x720 frame."""
+    scene = np.full((720, 1280, 3), 60, np.uint8)
+    small = cv2.resize(screen, (735, 478))
+    scene[121:121 + 478, 272:272 + 735] = small
+    return scene
+
+
+def test_calibration_screen_shows_camera_views_away_from_the_target():
+    from eyetrack.calibration.targets import CALIBRATION_POINTS, TargetSequence
+    from eyetrack.capture.insets import CameraInsets
+    from synthetic import gaze_to_eye_image
+    cfg = load_config()
+    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
+    eye = gaze_to_eye_image(0, 0, {"center": (320, 200), "radius": 110, "pitch": 20, "yaw": 0})
+    seq = TargetSequence(CALIBRATION_POINTS, screen=(1470, 956))
+    for t, expect_top in ((2.5 + 5 * 2.0, True), (2.5 + 2 * 2.0, False)):   # target at the bottom, then the top
+        screen, _ = seq.frame(t)
+        insets = CameraInsets(_fake_cams(_filmed_screen(screen), eye), cfg)
+        out = insets.draw(screen, seq.target_y)
+        changed = (out != screen).any(axis=2)
+        rows = np.flatnonzero(changed.any(axis=1))
+        assert (rows.max() < 956 / 2) == expect_top and (rows.min() > 956 / 2) == (not expect_top)
+        _, ids, _ = det.detectMarkers(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY))
+        assert ids is not None and len(ids) == 1             # the scene view's copy of the marker is covered
+        assert changed[:, :400].any() and changed[:, -400:].any()   # scene view left, eye views right
+
+
+def test_marker_track_keeps_the_largest_copy(tmp_path):
+    from eyetrack.calibration.mapping import detect_all_markers
+    from eyetrack.calibration.targets import marker_image
+    frame = np.full((720, 1280, 3), 128, np.uint8)
+    big, small = marker_image(size=200), cv2.resize(marker_image(size=200), (90, 90))
+    frame[100:100 + big.shape[0], 300:300 + big.shape[1]] = big
+    frame[550:640, 1100:1190] = small
+    path = tmp_path / "scene.avi"
+    wr = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 30, (1280, 720))
+    for _ in range(3):
+        wr.write(frame)
+    wr.release()
+    track = detect_all_markers(path)
+    assert len(track) == 3 and np.allclose(track.marker_x, 300 + big.shape[1] / 2, atol=3)
+
+
+def test_swapped_cameras_give_a_clear_message_not_a_crash(board_session, tmp_path):
+    """The 2026-12-01 failure: eye and scene cameras swapped, so no marker is ever seen."""
+    import shutil
+    from eyetrack.pipeline import calibrate_from_session
+    session, _ = board_session
+    swapped = tmp_path / session.name
+    shutil.copytree(session, swapped)
+    shutil.copy(swapped / "eye.avi", swapped / "scene.avi")      # the "scene" now films an eye
+    (swapped / "calibration.json").unlink(missing_ok=True)
+    with pytest.raises(SystemExit, match="No calibration points.*found a marker in 0 of"):
+        calibrate_from_session(swapped, load_config())
+    assert not (swapped / "calibration.json").exists()
+
+
+def test_preview_uses_the_picked_cameras(monkeypatch):
+    """The camera picker runs before preview, and its picks replace the config's indices."""
+    import argparse
+    from eyetrack import cli, protocol
+    from eyetrack.capture import multiview
+    cfg = {"eye_camera": {"index": 1}, "scene_camera": {"index": 0}}
+    asked, seen = {}, {}
+    def fake_pick(cfg, screen, eyes=1, need_scene=False):
+        asked.update(eyes=eyes, need_scene=need_scene)
+        return {"eye": 0, "scene": 1}
+    monkeypatch.setattr(protocol, "pick_cameras", fake_pick)
+    monkeypatch.setattr(multiview, "preview", lambda cfg, mode, calibration=None: seen.update(
+        eye=cfg["eye_camera"]["index"], scene=cfg["scene_camera"]["index"]))
+    args = argparse.Namespace(mode="2", calibration=None, screen=[1440, 900], no_pick=False)
+    cli.cmd_preview(args, cfg)
+    assert asked == {"eyes": 1, "need_scene": True}
+    assert seen == {"eye": 0, "scene": 1}

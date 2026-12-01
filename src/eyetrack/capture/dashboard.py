@@ -61,8 +61,9 @@ def classify(img: np.ndarray | None, size: tuple[int, int]) -> str:
     return "nir" if is_mono(img) else "colour"
 
 
-def scan(max_index: int = 6, reads: int = 20) -> list[dict]:
-    """Open each index briefly: [{"index", "size", "kind"}] for every camera that opens."""
+def scan(max_index: int = 6, reads: int = 20, keep_image: bool = False) -> list[dict]:
+    """Open each index briefly: [{"index", "size", "kind"}] for every camera that opens
+    (plus "image", the last frame read, with keep_image)."""
     found = []
     for i in range(max_index):
         cap = cv2.VideoCapture(i, default_backend())
@@ -78,6 +79,8 @@ def scan(max_index: int = 6, reads: int = 20) -> list[dict]:
         size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         cap.release()
         found.append({"index": i, "size": size, "kind": classify(img, size)})
+        if keep_image:
+            found[-1]["image"] = img
     return found
 
 

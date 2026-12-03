@@ -31,3 +31,7 @@ hardware/spikes/out/fusion_*.png
 
 # Slicer error reports
 result.json
+
+# graphify: commit the graph and report, keep caches and machine paths local
+graphify-out/cache/
+graphify-out/.graphify_*

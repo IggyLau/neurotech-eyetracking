@@ -99,6 +99,22 @@ position into yaw and pitch. **It is known to be wrong for our camera geometry**
 - **Not measured yet:** no recording with three mounted cameras exists. The scene camera's field of view isn't
   measured (errors in degrees use JEO's 60° default), and its lens isn't undistorted.
 
+### 8. Measured radius as a stopgap, and why one radius can't be right (2026-12-02)
+- **Measured:** the dots in four validate runs on the 2026-12-01 build gave 114, 122, 116 and 123 px
+  (0.49-0.50 deg/px near the centre). The fitted radii from the same runs were 27, 98, 77 and 93 px. This build now uses
+  `eye_model.radius_px: 118`.
+- **The sphere doesn't hold for this camera.** Refitting the centre on random halves of a run moves it only
+  ±0.2 px, so the fit is stable. But the radius each frame implies ranges 77-112 px within one run. The tilt read
+  from the ellipse's shape and the tilt from the pupil's position only loosely agree (r = 0.53). The camera is
+  about 3 cm away, about 43° below the eye, and looks through the cornea, and the flat model ignores all three.
+- **No single radius fits both axes.** Fitting a separate scale per axis on the dots gives 0.56-0.58 deg/px
+  horizontally and 0.77-0.87 vertically, in all four runs. One radius gives the same scale to both, so at 118 px
+  vertical angles come out about 40% too small. Scored on the angles between dot pairs, leave-one-dot-out, the
+  per-axis scale is better than the sphere in every run (1.4-5.2° vs 2.0-6.0° at each run's own best radius and
+  4.4-8.5° at 118 px). A full 2x2 map is no better than the per-axis one.
+- **Next:** replace the sphere with a per-axis scale fitted on each session's dots for degrees in saccade
+  detection. A pye3d-style model with refraction is the longer-term fix.
+
 ## Planned
 1. **9-point screen calibration**, with 4–5 extra points held out to measure accuracy, repeated at the end for
    drift. Map pupil position to screen degrees with the existing polynomial mapper. This gives real degrees and

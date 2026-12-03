@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from .targets import get_dictionary
+from .targets import detect_markers, get_dictionary
 
 
 def poly_features(x: np.ndarray, y: np.ndarray, degree: int = 2) -> np.ndarray:
@@ -74,7 +74,7 @@ def detect_marker_track(scene_video: str | Path, dict_name: str = "DICT_4X4_50",
         ok, img = cap.read()
         if not ok:
             break
-        corners, ids, _ = detector.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        corners, ids, _ = detect_markers(detector, img)
         x = y = np.nan
         if ids is not None:
             for c, mid in zip(corners, ids.ravel()):
@@ -99,7 +99,7 @@ def detect_all_markers(scene_video: str | Path, dict_name: str = "DICT_4X4_50") 
         ok, img = cap.read()
         if not ok:
             break
-        corners, ids, _ = detector.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        corners, ids, _ = detect_markers(detector, img)
         if ids is not None:
             # One position per marker id: the largest copy. A smaller copy of the same marker (a reflection, or
             # the scene view shown on the calibration screen) would otherwise be blended into the target position.

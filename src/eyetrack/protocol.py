@@ -242,12 +242,16 @@ def target_order() -> list[int]:
 
 def build_steps(screen=(1440, 900), short: bool = False, parts=PARTS, trials: list[Trial] | None = None,
                 break_s: float = 20, spans: list[SpanTrial] | None = None,
-                voice: DigitVoice | None = None) -> list[Step]:
+                voice: DigitVoice | None = None, light_flashes: int | None = None,
+                done_text: str = "Done - processing...") -> list[Step]:
     """The protocol. short=True keeps every part but with fewer repetitions (for a quick try);
     parts selects which parts to run; trials are the arithmetic problems (default: 2 per level), spans the
-    digit lists (default: 4 per length); voice speaks the digits (None: they are shown on screen)."""
+    digit lists (default: 4 per length); voice speaks the digits (None: they are shown on screen).
+    light_flashes: white flashes in the light test (default 1 with short, else 3). done_text: the last screen."""
     S = screen
     n_blinks, n_light = (3, 1) if short else (10, 3)
+    if light_flashes is not None:
+        n_light = light_flashes
     if trials is None:
         trials = arithmetic_trials(1 if short else 2)
     if spans is None:
@@ -365,7 +369,7 @@ def build_steps(screen=(1440, 900), short: bool = False, parts=PARTS, trials: li
             steps.append(Step(trial.level, 10, task, static=False, skip_on="solved"))
             fixation("answer", ANSWER_S, GREY, BLACK, note="say your answer")
 
-    steps.append(Step("done", 2, lambda t: text_block(canvas(S, GREY), ["Done - processing..."], 40, BLACK)))
+    steps.append(Step("done", 2, lambda t: text_block(canvas(S, GREY), [done_text], 40, BLACK)))
     return steps
 
 
@@ -713,10 +717,12 @@ class LiveThumbs:
 
 
 def pick_cameras(cfg: dict, screen=(1440, 900), eyes: int = 1, max_index: int = 6,
-                 need_scene: bool = False) -> dict[str, int] | None:
+                 need_scene: bool = False, scene_uvc: dict | None = None) -> dict[str, int] | None:
     """Scan the cameras and let the user choose which index is which eye, and which (if any) is the scene
     camera. Returns {"eye": i, ("eye2": j), ("scene": k)}, the configured eye indices if no camera could be
-    scanned, or None if the user quit. need_scene: ENTER also needs a scene camera (calibration)."""
+    scanned, or None if the user quit. need_scene: ENTER also needs a scene camera (calibration).
+    scene_uvc: UVC settings to send to the scene camera while this screen is open (the fixed calibration exposure),
+    so the camera has already settled on them when the calibration starts instead of catching up during it."""
     from .capture.dashboard import scan
     from .pipeline import eye_sides
     print("Looking for cameras...")
@@ -734,8 +740,20 @@ def pick_cameras(cfg: dict, screen=(1440, 900), eyes: int = 1, max_index: int = 
     print("Opening live camera pictures...", flush=True)
     live = LiveThumbs([c["index"] for c in found if c["kind"] in ("nir", "colour")]).start()
     print("Camera screen ready: press a camera's number to change its role, ENTER to continue.", flush=True)
+    import time as _time
+    uvc_due = [_time.perf_counter() + 0.5, _time.perf_counter() + 2.0] if scene_uvc else []
+
+    def send_scene_uvc():
+        from .capture.uvc import apply
+        try:
+            print(f"scene: UVC controls {apply(scene_uvc)} (camera screen)", flush=True)
+        except Exception as e:      # noqa: BLE001 - the recording sends them again anyway
+            print(f"scene: could not set UVC controls on the camera screen ({e})", flush=True)
     try:
         while True:
+            if uvc_due and _time.perf_counter() >= uvc_due[0]:
+                uvc_due.pop(0)      # after the streams start (opening one can reset the controls), then once more
+                send_scene_uvc()
             for c in found:
                 img = live.frames.get(c["index"])
                 if img is not None:
@@ -1327,15 +1345,22 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
         parts=None, trials_per_level: int | None = None, seed: int | None = None, use_mic: bool = True,
         inset: bool = True, effort: str = "digit_span", eyes: int | None = None,
         eye_index: int | None = None, eye2_index: int | None = None, scan_cameras: bool = True,
-        scene_index: int | None = None):
+        scene_index: int | None = None, world_view: str | None = None,
+        segment_weights: str | None = None, light_flashes: int | None = None):
     """parts: which parts to run (default: every part, with `effort` as the mental-effort task).
     eyes: 1 (eye camera) or 2 (eye camera = left, eye2 camera = right); None asks on a start screen.
     eye_index, eye2_index: camera indices to use. Otherwise the cameras are scanned and picked on screen
     (scan_cameras), or taken from the config. scene_index: also record this scene camera; the picker can
-    choose one too. The scene video is saved with the session but not used by the report."""
+    choose one too. The scene video is saved with the session but not used by the report.
+    world_view: path to a calibration.json; shows a second window with the live scene and gaze (needs a scene
+    camera, and the gaze is of the first eye camera).
+    segment_weights: with world_view, also draw live YOLOE segmentation (capture/segment.py; optional demo)."""
     from .capture.recorder import record
     from .pipeline import eye_sides, process
 
+    if world_view and not Path(world_view).exists():
+        print(f"--world-view: {world_view} not found. Run `eyetrack calibrate --mode 2` first, or use --calibrate-first.")
+        return None
     cfg = copy.deepcopy(cfg)        # the two-eye alignment screen can swap the camera indices
     if eyes is None:
         eyes = choose_eyes(cfg, screen)
@@ -1356,6 +1381,9 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
         for role, idx in picks.items():
             cfg[f"{role}_camera"]["index"] = idx
         use_scene = "scene" in picks
+    if world_view and not use_scene:
+        print("--world-view needs a scene camera. Pick one on the camera screen or pass --scene-index.")
+        return None
     chosen = {r: cfg[f"{r}_camera"]["index"] for r in need + (["scene"] if use_scene else [])}
     sides_ = eye_sides(cfg)
     names_ = {**{r: sides_[r] if eyes == 2 else "eye" for r in need}, "scene": "scene"}
@@ -1368,7 +1396,9 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
         return None
     trials = arithmetic_trials(trials_per_level or (1 if short else 2), seed)
     spans = span_trials(trials_per_level or (1 if short else 4), seed)
-    display = ProtocolDisplay(build_steps(screen, short, parts, trials, spans=spans, voice=voice), inset=inset,
+    display = ProtocolDisplay(build_steps(screen, short, parts, trials, spans=spans, voice=voice,
+                                          light_flashes=light_flashes,
+                                          done_text="Done - processing..." if process_after else "Done"), inset=inset,
                               zone=align_zone(cfg))
     print(f"Protocol: {display.total_s / 60:.1f} min")
     name = "validate" if default_run and effort == "digit_span" else "validate_" + "_".join(
@@ -1378,9 +1408,14 @@ def run(cfg: dict, screen=(1440, 900), align: bool = True, short: bool = False, 
     if use_scene:
         name += "_scene"
     mic = _start_mic() if use_mic and any(p in parts for p in EFFORT_PARTS) else None
+    wv = None
     try:
         mode = {(1, False): "1", (2, False): "2eyes", (1, True): "2", (2, True): "3"}[(eyes, use_scene)]
-        session = record(cfg, name=name, use_scene=use_scene, preview=False, display=display, mode=mode)
+        if world_view:
+            from .capture.worldview import open_world_view
+            wv = open_world_view(cfg, world_view, screen[0], segment_weights=segment_weights)
+        session = record(cfg, name=name, use_scene=use_scene, preview=False, display=display, mode=mode,
+                         world_view=wv)
     finally:
         if mic is not None:
             mic.__exit__(None, None, None)

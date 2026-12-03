@@ -58,11 +58,31 @@ eyetrack validate                    # guided: pick one or both eyes, aim the ca
 eyetrack validate --eyes 2           # both eyes, without the start screen
 eyetrack validate --eyes 1           # one eye; pick a scene camera too on the camera screen to record it
 eyetrack validate --only targets     # measure the eyeball radius (needs screen.width_cm in your config)
+eyetrack validate --calibrate-first  # calibrate one eye + scene, then validate with a live world view window
+eyetrack validate --eyes 1 --scene-index 1 --world-view data/<cal-session>/calibration.json   # reuse a calibration
+eyetrack validate --calibrate-first --segment   # demo: label objects live in the world view (see below)
+eyetrack validate --calibrate-first --record 30   # calibrate, then record the world view for 30 s
+eyetrack demo                        # fixed live demo: calibrate, light test, reading, free roam until q
 eyetrack answer-test                 # check SPACE timing, microphone and spoken-number transcription
 ```
 
 Camera modes, the calibration board, parallax and the gaze outputs are described in
 [docs/scene-camera.md](docs/scene-camera.md).
+
+### Optional demo: live object labels in the world view
+
+`--segment` runs a YOLOE segmentation model on the scene camera while you read. The world view shows the
+object masks and "Looking at: <object>" for whatever is under the gaze point. It is a demo, not part of the
+measurement. It needs torch and ultralytics, which the normal install does not have, and a weights file.
+Run it from an environment that has them, with the repo's `src` on the path:
+
+```bash
+PYTHONPATH=src <python with torch+ultralytics> -m eyetrack.cli validate --calibrate-first --only light reading --segment
+```
+
+Pass `--segment-weights PATH` to use other weights. The model runs in a background thread on the newest
+frame, so the masks lag the video by a frame or two and the recording is not slowed. Without `--segment`
+nothing changes.
 
 `eyetrack process` also accepts a single eye video file:
 

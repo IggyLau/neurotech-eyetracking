@@ -106,7 +106,8 @@ def new_session_dir(root: str | Path, name: str | None = None) -> Path:
 def record(cfg: dict, name: str | None = None, duration: float | None = None,
            use_scene: bool = True, preview: bool = True, display=None, realtime: bool | None = None,
            cameras: dict | None = None, eye_model=None, backend: str | None = None,
-           block_when_full: bool = False, write_video: bool = True, mode: str | None = None) -> Path:
+           block_when_full: bool = False, write_video: bool = True, mode: str | None = None,
+           world_view=None) -> Path:
     """Record until q / duration / display finishes (or a replayed video ends).
 
     display: optional object with .frame(elapsed_s) -> (image, label) | None, shown
@@ -118,6 +119,7 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
     eye source wait for the worker instead of dropping (as-fast-as-possible replays only).
     mode: camera mode from MODES ("1", "2", "2eyes", "3"); default is eye (+ scene if use_scene).
     The real-time worker runs on the first eye camera; a second eye gets preview-only detection.
+    world_view: optional capture.worldview.WorldView, updated every loop with the scene frame and live gaze.
     """
     session = new_session_dir(cfg["recording"]["output_dir"], name)
     rec = cfg["recording"]
@@ -262,6 +264,8 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
                             views.append(inset_view(draw_live(pf.image, row, mirror), zone))
                     img = place_insets(img, views)
                 cv2.imshow("eyetrack targets", img)
+                if world_view is not None:
+                    world_view.update(cams.get("scene"), proc, label=last_label, mirror=mirror)
                 key = cv2.waitKey(5) & 0xFF
             elif preview:
                 tiles = []
@@ -308,6 +312,8 @@ def record(cfg: dict, name: str | None = None, duration: float | None = None,
                     h = max(t.shape[0] for t in tiles)
                     tiles = [cv2.copyMakeBorder(t, 0, h - t.shape[0], 0, 0, cv2.BORDER_CONSTANT) for t in tiles]
                     cv2.imshow("eyetrack record", np.hstack(tiles))
+                if world_view is not None:
+                    world_view.update(cams.get("scene"), proc, label="worldview", mirror=mirror)
                 key = cv2.waitKey(15) & 0xFF
             else:
                 time.sleep(0.05)

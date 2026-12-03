@@ -16,6 +16,7 @@ import time
 import cv2
 import numpy as np
 
+from ..calibration.targets import detect_markers
 from ..pupil.detector import DetectorParams, detect_pupil, draw_result
 
 SCENE_W, EYE_W, MARGIN, GAP = 320, 240, 20, 10
@@ -24,7 +25,7 @@ EDGE = (120, 120, 120)
 
 def scene_view(img: np.ndarray, detector, width: int = SCENE_W) -> np.ndarray:
     """Scene frame shrunk to width, every ArUco marker in it covered by a filled green box."""
-    corners, ids, _ = detector.detectMarkers(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    corners, ids, _ = detect_markers(detector, img)
     vis = img.copy()
     found = ids is not None and len(ids) > 0
     if found:

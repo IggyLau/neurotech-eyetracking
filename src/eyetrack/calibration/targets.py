@@ -23,6 +23,32 @@ def get_dictionary(name: str = "DICT_4X4_50"):
 # Red dot on the on-screen target: radius 20 px on the 220 px marker (was 8 px, too small to find quickly).
 # ArUco still finds the marker with a dot up to radius 24; from 28 the dot hides too much of the pattern.
 SCREEN_DOT_RADIUS = 20
+MARKER_PX = 300          # on-screen calibration marker, plus a white border of 1/8 on each side
+BACKGROUND = 60          # grey level of the calibration screen (was 128)
+
+
+_CLAHE = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+
+
+def marker_gray(img: np.ndarray) -> np.ndarray:
+    """Grey scene frame with local contrast boosted (CLAHE), for detect_markers' second try."""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    return _CLAHE.apply(g)
+
+
+def detect_markers(detector, img: np.ndarray):
+    """ArUco detection on the plain grey frame, then on a contrast-boosted copy if nothing was found.
+
+    2026-12-02, laptop screen in a dim room: with the scene camera on auto exposure the screen washes out and the
+    boosted copy found the marker in 64 of 464 frames against 27 plain. With the exposure fixed, the plain frame
+    found it in every frame of three targets where the boosted copy found none. Trying both covers both cases.
+    No wrong marker ids in either.
+    """
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    corners, ids, rejected = detector.detectMarkers(g)
+    if ids is None:
+        corners, ids, rejected = detector.detectMarkers(_CLAHE.apply(g))
+    return corners, ids, rejected
 
 
 def marker_image(size: int = 220, marker_id: int = 0, dict_name: str = "DICT_4X4_50",
@@ -48,10 +74,12 @@ class TargetSequence:
         self.w, self.h = screen
         self.dwell = dwell_s
         self.lead_in = lead_in_s
-        self.marker = marker_image(dict_name=dict_name, dot_radius=SCREEN_DOT_RADIUS)
+        # bigger than the 220 px default and on a dark screen: a dim screen doesn't wash out in the scene camera,
+        # so the marker keeps its contrast and blurs less (2026-12-02, dim room)
+        self.marker = marker_image(size=MARKER_PX, dict_name=dict_name, dot_radius=SCREEN_DOT_RADIUS)
 
     def frame(self, elapsed: float):
-        canvas = np.full((self.h, self.w, 3), 128, np.uint8)
+        canvas = np.full((self.h, self.w, 3), BACKGROUND, np.uint8)
         if elapsed < self.lead_in:
             cv2.putText(canvas, "Keep your head still and look at the red dot", (40, self.h // 2),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)

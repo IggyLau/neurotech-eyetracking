@@ -49,7 +49,7 @@ scene_camera:
   fps: 30
   fourcc: MJPG
   exposure: null
-  flip: false           # set true if the camera is mounted upside down
+  flip: true            # rotate 180 degrees: frame v2 mounts the scene camera upside down on the bridge (2026-12-01)
   # Diagonal field of view, used only to report calibration errors in degrees (pinhole model, as in
   # JEOresearch's FrontCameraTracker, whose default is 60). Measure your camera; see docs/scene-camera.md.
   diagonal_fov_deg: 60

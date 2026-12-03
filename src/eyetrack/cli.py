@@ -113,10 +113,11 @@ def cmd_record(args, cfg):
            backend=args.backend, mode=args.mode)
 
 
-def pick_into_cfg(cfg, screen, eyes: int, need_scene: bool):
-    """Camera picker screen; writes the chosen indices into cfg. Exits if the user quits."""
+def pick_into_cfg(cfg, screen, eyes: int, need_scene: bool, scene_uvc: dict | None = None):
+    """Camera picker screen; writes the chosen indices into cfg. Exits if the user quits.
+    scene_uvc: settings sent to the scene camera while the picker is open (calibration exposure)."""
     from .protocol import pick_cameras
-    picks = pick_cameras(cfg, screen, eyes=eyes, need_scene=need_scene)
+    picks = pick_cameras(cfg, screen, eyes=eyes, need_scene=need_scene, scene_uvc=scene_uvc)
     if picks is None:
         raise SystemExit("Cancelled.")
     for role, idx in picks.items():
@@ -193,7 +194,8 @@ def cmd_calibrate(args, cfg):
         if args.mode in ("1", "2eyes"):
             raise SystemExit("Calibration needs the scene camera: use --mode 2 or --mode 3.")
         if not args.no_pick:
-            pick_into_cfg(cfg, tuple(args.screen), eyes=2 if args.mode == "3" else 1, need_scene=True)
+            pick_into_cfg(cfg, tuple(args.screen), eyes=2 if args.mode == "3" else 1, need_scene=True,
+                          scene_uvc=calibration_exposure(cfg)["scene_camera"].get("uvc"))
         if args.board:
             from .calibration.board import BoardSequence
             b = cfg["calibration"]["board"]
@@ -205,7 +207,7 @@ def cmd_calibrate(args, cfg):
             seq = TargetSequence(CALIBRATION_POINTS + VALIDATION_POINTS, labels, tuple(args.screen), args.dwell or 2.0,
                                  dict_name=cfg["calibration"]["aruco_dict"], camera_insets=not args.no_views)
         name = "calibration_check" if args.check_with else "calibration"
-        session = record(cfg, name=name, display=seq, mode=args.mode or "2")
+        session = record(calibration_exposure(cfg), name=name, display=seq, mode=args.mode or "2")
     calibrate_from_session(session, cfg, check_with=args.check_with)
 
 
@@ -248,12 +250,190 @@ def cmd_check(args, cfg):
     print(format_report(args.path, test, checks))
 
 
+CALIBRATION_EXPOSURE_MS = 6   # scene camera, calibration only; scene_camera.uvc.calibration_exposure_ms overrides
+# Calibration runs on a low fixed exposure with the screen brightness turned up, so the bright screen and its markers
+# don't wash out. Auto exposure meters the whole room and missed the marker in about half the frames (2026-12-02:
+# auto 54%, fixed 1-8 ms 100%). 8 ms still looked bright, so the default is 6 ms.
+
+
+def calibration_exposure(cfg: dict) -> dict:
+    """Copy of cfg whose scene camera uses the fixed calibration exposure. Use it only for calibration recordings."""
+    import copy
+    uvc = (cfg.get("scene_camera") or {}).get("uvc")
+    if not uvc:
+        return cfg              # no UVC control for this camera: nothing to set
+    out = copy.deepcopy(cfg)
+    u = out["scene_camera"]["uvc"]
+    u["exposure_ms"] = u.get("calibration_exposure_ms") or CALIBRATION_EXPOSURE_MS
+    u["auto_exposure"] = False
+    print(f"Calibration: scene camera exposure fixed at {u['exposure_ms']} ms. Turn your screen brightness up.",
+          flush=True)
+    return out
+
+
+def normal_exposure(cfg: dict) -> dict:
+    """Copy of cfg with the scene camera on auto exposure. Every command except calibration runs this way.
+
+    The camera keeps the last UVC setting until it is replugged, so auto is sent explicitly. Otherwise the fixed
+    calibration exposure would carry over into the light test, reading and the world view.
+    """
+    import copy
+    if not (cfg.get("scene_camera") or {}).get("uvc"):
+        return cfg
+    out = copy.deepcopy(cfg)
+    out["scene_camera"]["uvc"].pop("exposure_ms", None)
+    out["scene_camera"]["uvc"]["auto_exposure"] = True
+    return out
+
+
+CAL_MIN_TARGETS = 7        # of 9 calibration targets found in the scene camera, for --calibrate-first to go on
+CAL_MAX_ERROR_DEG = 5.0    # mean error on the held-out targets; good runs on this build gave 0.8-3.3 deg
+
+
+def calibration_check(result: dict, n_targets: int) -> tuple[bool, str]:
+    """Did a calibration find enough targets and land close enough on the held-out ones?
+
+    Also switches calibration.json to whichever mapping (jeo or poly) did better on the held-out targets.
+    Returns (passed, one-line summary).
+    """
+    eye = (result.get("eyes") or {}).get("eye") or {}
+    found = int(eye.get("calibration_targets") or 0)
+    acc = [e for e in result.get("mean_errors", []) if e["role"] == "eye" and e["kind"] == "accuracy"
+           and e["error_deg"] == e["error_deg"]]
+    best = min(acc, key=lambda e: e["error_deg"]) if acc else None
+    path = result.get("calibration_file")
+    if best is not None and path:
+        d = json.loads(Path(path).read_text())
+        if d.get("method") != best["method"]:
+            d["method"] = best["method"]
+            Path(path).write_text(json.dumps(d, indent=2))
+    err = f"{best['error_deg']:.1f} deg ({best['method']})" if best else "not measured"
+    ok = bool(path) and found >= CAL_MIN_TARGETS and best is not None and best["error_deg"] <= CAL_MAX_ERROR_DEG
+    return ok, (f"Calibration {'passed' if ok else 'not good enough'}: found {found} of {n_targets} targets, "
+                f"error on held-out targets {err}. Needs {CAL_MIN_TARGETS}+ targets and under "
+                f"{CAL_MAX_ERROR_DEG:.0f} deg.")
+
+
+def calibration_gate_screen(screen, ok: bool, text: str) -> bool:
+    """Fullscreen result after --calibrate-first. Passed: shows it for 3 s and returns True. Not passed: waits
+    for R (redo, returns False) or Q / Esc (quit)."""
+    import cv2
+    import numpy as np
+    w, h = screen
+    img = np.full((h, w, 3), 40, np.uint8)
+    lines = text.replace(". Needs", ".\nNeeds").split("\n")
+    if ok:
+        lines += ["", "Starting the test..."]
+    else:
+        lines += ["", "Keep your head still, hands off the laptop, eyes on each red dot.",
+                  "R = redo the calibration     Q = quit"]
+    for i, line in enumerate(lines):
+        cv2.putText(img, line, (60, h // 3 + 50 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.9,
+                    (120, 230, 120) if ok and i == 0 else (255, 255, 255) if i else (80, 160, 255), 2, cv2.LINE_AA)
+    win = "eyetrack calibration result"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    cv2.imshow(win, img)
+    t0 = time.time()
+    try:
+        while True:
+            key = cv2.waitKey(50) & 0xFF
+            if ok and time.time() - t0 > 3:
+                return True
+            if not ok and key in (ord("r"), ord("R")):
+                return False
+            if key in (ord("q"), ord("Q"), 27):
+                raise SystemExit("Quit after calibration; validate was not started.")
+    finally:
+        cv2.destroyWindow(win)
+        cv2.waitKey(1)
+
+
 def cmd_validate(args, cfg):
     from .protocol import run
+    world_view = args.world_view
+    segment_weights = None
+    if args.segment:
+        from .capture import segment
+        if not (world_view or args.calibrate_first):
+            raise SystemExit("--segment draws on the world view: add --calibrate-first or --world-view FILE.")
+        segment.check_available()       # before the calibration, not after it
+        segment_weights = args.segment_weights or segment.DEFAULT_WEIGHTS
+        if not Path(segment_weights).exists():
+            raise SystemExit(f"--segment: weights not found at {segment_weights}. Pass --segment-weights.")
+    eyes, eye_index, scene_index, scan = args.eyes, args.eye_index, args.scene_index, not args.no_scan
+    if args.roam and not (args.calibrate_first or world_view):
+        raise SystemExit("--roam draws gaze on the world view: add --calibrate-first or --world-view FILE.")
+    if args.record and not args.calibrate_first:
+        raise SystemExit("--record follows a calibration: add --calibrate-first.")
+    if args.calibrate_first:
+        if args.eyes == 2:
+            raise SystemExit("--calibrate-first calibrates one eye plus the scene camera; drop --eyes 2.")
+        if world_view:
+            raise SystemExit("Use either --calibrate-first or --world-view FILE, not both.")
+        from .calibration.targets import CALIBRATION_POINTS, VALIDATION_POINTS, TargetSequence
+        from .capture.recorder import record
+        from .pipeline import calibrate_from_session
+        if scan:   # the camera screen already runs on the calibration exposure, so it has settled before the targets
+            pick_into_cfg(cfg, tuple(args.screen), eyes=1, need_scene=True,
+                          scene_uvc=calibration_exposure(cfg)["scene_camera"].get("uvc"))
+        labels = ([f"cal_{i}" for i in range(len(CALIBRATION_POINTS))] +
+                  [f"val_{i}" for i in range(len(VALIDATION_POINTS))])
+        while True:
+            seq = TargetSequence(CALIBRATION_POINTS + VALIDATION_POINTS, labels, tuple(args.screen), 2.0,
+                                 dict_name=cfg["calibration"]["aruco_dict"], camera_insets=True)
+            session = record(calibration_exposure(cfg), name="calibration", display=seq, mode="2")
+            try:
+                result = calibrate_from_session(session, cfg)   # prints the errors, held-out ones included
+            except SystemExit as e:                             # no target found at all
+                print(e)
+                result = {}
+            ok, text = calibration_check(result, len(CALIBRATION_POINTS))
+            print(text, flush=True)
+            if calibration_gate_screen(tuple(args.screen), ok, text):
+                break
+        world_view = result["calibration_file"]
+        print(f"Calibration saved to {world_view}. Scene camera back on auto exposure: you can turn the screen "
+              "brightness back down. Starting validate with the world view.", flush=True)
+        # the cameras are now chosen, so validate doesn't ask again
+        eyes, eye_index, scene_index, scan = 1, cfg["eye_camera"]["index"], cfg["scene_camera"]["index"], False
+        if args.record:
+            # Free recording instead of the test: the world view (scene + gaze, eye beside it) for args.record seconds,
+            # on auto exposure, with the cameras just picked. Segment it afterwards offline.
+            from .capture.worldview import open_world_view
+            wv = open_world_view(cfg, world_view, args.screen[0], segment_weights=segment_weights)
+            print(f"Recording the world view for {args.record:g} s. Look around; q stops early.", flush=True)
+            session = record(cfg, name="worldview", duration=args.record, mode="2", world_view=wv)
+            print(f"World view recording saved to {session}", flush=True)
+            return
     run(cfg, tuple(args.screen), align=not args.skip_align, short=args.short, process_after=not args.no_process,
         parts=args.only or None, trials_per_level=args.trials_per_level, seed=args.seed, use_mic=not args.no_mic,
-        inset=not args.no_inset, effort=args.effort, eyes=args.eyes, eye_index=args.eye_index,
-        eye2_index=args.eye2_index, scan_cameras=not args.no_scan, scene_index=args.scene_index)
+        inset=not args.no_inset, effort=args.effort, eyes=eyes, eye_index=eye_index,
+        eye2_index=args.eye2_index, scan_cameras=scan, scene_index=scene_index, world_view=world_view,
+        segment_weights=segment_weights, light_flashes=args.light_flashes)
+    if args.roam:
+        # Free roam after the test: the world view (scene + gaze, eye beside it) until q, on auto exposure.
+        from .capture.recorder import record
+        from .capture.worldview import open_world_view
+        wv = open_world_view(cfg, world_view, args.screen[0], segment_weights=segment_weights)
+        print("Free roam: look around. Press q in the record window to stop.", flush=True)
+        session = record(cfg, name="freeroam", duration=None, mode="2", world_view=wv)
+        print(f"Free roam saved to {session}", flush=True)
+
+
+DEMO_STEPS = ["validate", "--calibrate-first", "--only", "light", "reading", "--light-flashes", "2", "--roam",
+              "--skip-align", "--no-process"]
+
+
+def cmd_demo(args, cfg):
+    """The fixed live-demo run. Same order every time, no options that change it:
+    camera screen -> calibration (fixed low exposure, redo until it passes) -> light test (eye only) ->
+    reading (world view beside the eye) -> free roam with the world view until q. Sessions are processed afterwards."""
+    argv = (["--config", args.config] if args.config else []) + DEMO_STEPS + ["--screen", *map(str, args.screen)]
+    if args.segment:
+        argv += ["--segment"] + (["--segment-weights", args.segment_weights] if args.segment_weights else [])
+    print("Demo: camera screen -> calibration -> light test -> reading -> free roam (q to stop)", flush=True)
+    main(argv)
 
 
 def cmd_answer_test(args, cfg):
@@ -383,6 +563,14 @@ def main(argv=None):
     s.add_argument("--expected-saccades", type=int, default=30, help="t4: number of target jumps")
     s.set_defaults(func=cmd_check)
 
+    s = sub.add_parser("demo", help="the fixed live demo: camera screen, calibration, light test, reading, then free "
+                                    "roam with the world view until q")
+    s.add_argument("--screen", type=int, nargs=2, default=[1440, 900], metavar=("W", "H"))
+    s.add_argument("--segment", action="store_true", help="live object segmentation in the world view (needs the "
+                                                          "segmentation python, see README)")
+    s.add_argument("--segment-weights", metavar="PT", default=None)
+    s.set_defaults(func=cmd_demo)
+
     s = sub.add_parser("validate", help="guided session: align the camera, then an on-screen pupil/blink/reading "
                                         "protocol, then a report")
     s.add_argument("--screen", type=int, nargs=2, default=[1440, 900], metavar=("W", "H"))
@@ -407,6 +595,23 @@ def main(argv=None):
                    help="digit lists per length (default 4) and arithmetic problems per difficulty (default 2)")
     s.add_argument("--seed", type=int, help="fix the digit lists and arithmetic problems, to repeat the same set")
     s.add_argument("--no-mic", action="store_true", help="don't record or score spoken answers")
+    s.add_argument("--world-view", metavar="CALIBRATION_JSON",
+                   help="also show a window with the live scene camera and the gaze point (needs a scene camera "
+                        "and a calibration.json from `eyetrack calibrate --mode 2`)")
+    s.add_argument("--light-flashes", type=int, metavar="N",
+                   help="white flashes in the light test (default 1 with --short, else 3; the demo uses 2)")
+    s.add_argument("--roam", action="store_true",
+                   help="after the test, record a free-roam world view until q (needs --calibrate-first or --world-view)")
+    s.add_argument("--record", type=float, metavar="SECONDS",
+                   help="with --calibrate-first: after calibration passes, record the world view for SECONDS "
+                        "instead of running the test")
+    s.add_argument("--calibrate-first", action="store_true",
+                   help="run the on-screen calibration (one eye + scene) first, then validate with the world view")
+    s.add_argument("--segment", action="store_true",
+                   help="demo: live object segmentation and 'Looking at: <object>' in the world view. Needs torch and "
+                        "ultralytics, so run it with the segenv python (see README)")
+    s.add_argument("--segment-weights", metavar="PT", default=None,
+                   help="YOLOE weights for --segment (default: the room-vocabulary yoloe-11m-seg in data/analysis)")
     s.set_defaults(func=cmd_validate)
 
     s = sub.add_parser("answer-test", help="check SPACE timing, microphone and number transcription")
@@ -422,7 +627,7 @@ def main(argv=None):
     s.set_defaults(func=cmd_viewer)
 
     args = p.parse_args(argv)
-    cfg = load_config(args.config)
+    cfg = normal_exposure(load_config(args.config))   # auto everywhere; calibration_exposure() overrides it
     args.func(args, cfg)
 
 

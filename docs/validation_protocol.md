@@ -18,6 +18,19 @@ if pupil size varies more than mental effort changes it, the digit-span test can
 `--trials-per-level N` changes the number of digit lists per length (default 4) and of arithmetic
 problems per difficulty (default 2). `--seed N` repeats the same lists and problems across sessions.
 
+### World view
+
+`--world-view CALIBRATION_JSON` opens a second window, "eyetrack world view", next to the full-screen test. It
+shows the live scene camera with a dot where the first eye camera says you are looking, using the mapping in a
+`calibration.json` from `eyetrack calibrate --mode 2`. It needs a scene camera (pick one on the camera screen or
+pass `--scene-index`). Only pupil positions at or above `pupil.min_confidence` are drawn. The window goes on a
+second display if you have one. With one screen it sits at the top-left, behind the full-screen test, so move
+the test window or use a second screen for a demo.
+
+`--calibrate-first` does the calibration for you: it runs the on-screen calibration (one eye plus the scene
+camera), prints the errors, saves the `calibration.json`, then starts validate with the world view on it. The
+second eye is not drawn in the world view.
+
 Set the screen size in `config/local.yaml` once, so the dots part can turn screen positions into angles:
 
 ```yaml

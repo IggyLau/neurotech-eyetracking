@@ -274,7 +274,7 @@ def test_preview_uses_the_picked_cameras(monkeypatch):
     from eyetrack.capture import multiview
     cfg = {"eye_camera": {"index": 1}, "scene_camera": {"index": 0}}
     asked, seen = {}, {}
-    def fake_pick(cfg, screen, eyes=1, need_scene=False):
+    def fake_pick(cfg, screen, eyes=1, need_scene=False, scene_uvc=None):
         asked.update(eyes=eyes, need_scene=need_scene)
         return {"eye": 0, "scene": 1}
     monkeypatch.setattr(protocol, "pick_cameras", fake_pick)

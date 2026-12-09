@@ -9,6 +9,19 @@ cameras for the eyes and a 1080p UVC webcam for the scene, but any UVC camera su
 
 Raw video is always kept, so recordings can be re-processed with different settings later.
 
+## How it works
+
+![Pipeline: record the cameras, find the pupil, model the eye, measure eye movements, calibrate, and place the gaze on the scene](docs/images/pipeline.svg)
+
+1. Record. Up to three cameras save video, and every frame gets a timestamp from the same clock ([`capture/`](src/eyetrack/capture)).
+2. Find the pupil. Under infrared light the pupil is dark. The detector fits an ellipse to it and scores how sure it is ([`pupil/`](src/eyetrack/pupil)).
+3. Model the eye. A sphere fitted to the pupil positions and shapes turns them into eye angles in degrees.
+4. Measure the eye. Pupil size, blinks, saccades (quick jumps) and fixations (pauses) come from the pupil and those angles ([`metrics/`](src/eyetrack/metrics)).
+5. Calibrate. The wearer looks at markers the scene camera can see. This links eye position to places in the scene image ([`calibration/`](src/eyetrack/calibration)).
+6. Place the gaze. The calibration turns each later eye position into a point on the scene video, which gives the overlay, heatmap and area-of-interest results.
+
+Steps 1 to 4 need only an eye camera. Steps 5 and 6 also need the scene camera.
+
 ## Features
 
 - **Capture:** threaded recording from up to three USB cameras (1, 2 or 3 camera modes: eye, both eyes, scene), with per-frame timestamps on a shared clock and keyboard event markers. Manual exposure is set over USB, and a watchdog reopens the camera if its frame rate drops

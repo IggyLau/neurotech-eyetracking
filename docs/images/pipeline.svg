@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 760" font-family="Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">How neurotech-eyetracking works</title>
+<desc id="d">Eye and scene cameras are recorded on one clock. The pupil is found, an eye model gives angles, and events are detected. Calibration maps the pupil to the scene, giving a gaze point, overlays and an optional object label.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#475569"/></marker>
+<style>.h{font-size:20px;font-weight:700;fill:#0f172a}.p{font-size:16px;fill:#334155}.c{text-anchor:middle}.e{fill:#e0efff;stroke:#2563eb;stroke-width:2}.s{fill:#e3f7ea;stroke:#15803d;stroke-width:2}.n{fill:#f1f5f9;stroke:#64748b;stroke-width:2}.o{fill:#fff;stroke:#b45309;stroke-width:2;stroke-dasharray:7 5}.l{fill:none;stroke:#475569;stroke-width:2.5;marker-end:url(#a)}.d{stroke-dasharray:7 5}</style></defs>
+<rect width="1240" height="760" rx="14" fill="#fff"/>
+<text x="30" y="46" style="font-size:26px" class="h">From camera video to what you looked at</text>
+
+<!-- cameras -->
+<rect class="e" x="30" y="80" width="190" height="210" rx="12"/>
+<path d="M65 150q60-52 120 0q-60 52-120 0z" fill="#fff" stroke="#2563eb" stroke-width="2"/><circle cx="125" cy="150" r="23" fill="#93b4dd"/><circle cx="125" cy="150" r="11" fill="#0f172a"/>
+<text class="h c" x="125" y="222">Eye cameras</text><text class="p c" x="125" y="247">one or both eyes</text><text class="p c" x="125" y="269">infrared, 120 fps</text>
+<rect class="s" x="30" y="340" width="190" height="210" rx="12"/>
+<rect x="75" y="370" width="100" height="70" rx="5" fill="#fff" stroke="#15803d" stroke-width="2"/><path d="M75 428l30-28 22 20 18-14 30 24v10h-100z" fill="#86c89c"/><circle cx="153" cy="388" r="8" fill="#eab308"/>
+<text class="h c" x="125" y="482">Scene camera</text><text class="p c" x="125" y="507">faces forward</text><text class="p c" x="125" y="529">color, 30 fps</text>
+
+<!-- record -->
+<rect class="n" x="275" y="80" width="190" height="470" rx="12"/>
+<text class="h c" x="370" y="135">1. Record</text>
+<g fill="#fff" stroke="#64748b" stroke-width="2"><rect x="305" y="165" width="130" height="34" rx="4"/><rect x="305" y="430" width="130" height="34" rx="4"/></g>
+<g stroke="#2563eb" stroke-width="3"><path d="M315 172v20M325 172v20M335 172v20M345 172v20M355 172v20M365 172v20M375 172v20M385 172v20M395 172v20M405 172v20M415 172v20M425 172v20"/></g>
+<g stroke="#15803d" stroke-width="3"><path d="M315 437v20M355 437v20M395 437v20"/></g>
+<path d="M315 205V424M355 205V424M395 205V424" stroke="#94a3b8" stroke-dasharray="3 5"/>
+<g fill="#f1f5f9"><rect x="290" y="275" width="160" height="84"/></g>
+<text class="p c" x="370" y="292">Every frame is</text><text class="p c" x="370" y="315">timestamped on</text><text class="p c" x="370" y="338">one shared clock</text>
+<text class="p c" x="370" y="500">Raw video is kept</text>
+
+<!-- eye row -->
+<rect class="e" x="520" y="80" width="190" height="210" rx="12"/>
+<ellipse cx="615" cy="150" rx="40" ry="36" fill="#93b4dd"/><ellipse cx="615" cy="150" rx="20" ry="18" fill="#0f172a"/><ellipse cx="615" cy="150" rx="23" ry="21" fill="none" stroke="#facc15" stroke-width="4"/>
+<text class="h c" x="615" y="222">2. Find the pupil</text><text class="p c" x="615" y="247">fit an ellipse and</text><text class="p c" x="615" y="269">score confidence</text>
+<rect class="e" x="765" y="80" width="190" height="210" rx="12"/>
+<circle cx="845" cy="150" r="42" fill="#fff" stroke="#2563eb" stroke-width="2"/><circle cx="845" cy="150" r="4" fill="#2563eb"/><circle cx="878" cy="137" r="8" fill="#0f172a"/><path d="M845 150L922 120" class="l"/>
+<text class="h c" x="860" y="222">3. Model the eye</text><text class="p c" x="860" y="247">fit an eyeball, get</text><text class="p c" x="860" y="269">angles in degrees</text>
+<rect class="e" x="1010" y="80" width="200" height="210" rx="12"/>
+<path d="M1035 165h38l8-42h38l8 34h58" fill="none" stroke="#2563eb" stroke-width="3"/>
+<text class="h c" x="1110" y="211">4. Eye measures</text><text class="p c" x="1110" y="234">pupil size, blinks,</text><text class="p c" x="1110" y="255">saccades and</text><text class="p c" x="1110" y="276">fixations</text>
+
+<!-- scene row -->
+<rect class="s" x="520" y="340" width="190" height="210" rx="12"/>
+<g fill="#0f172a"><rect x="560" y="362" width="18" height="18"/><rect x="606" y="362" width="18" height="18"/><rect x="652" y="362" width="18" height="18"/><rect x="560" y="396" width="18" height="18"/><rect x="606" y="396" width="18" height="18"/><rect x="652" y="396" width="18" height="18"/><rect x="560" y="430" width="18" height="18"/><rect x="606" y="430" width="18" height="18"/><rect x="652" y="430" width="18" height="18"/></g><circle cx="615" cy="405" r="5" fill="#ef4444"/>
+<text class="h c" x="615" y="482">5. Calibrate</text><text class="p c" x="615" y="507">look at markers in</text><text class="p c" x="615" y="529">known places</text>
+<rect class="s" x="765" y="340" width="190" height="210" rx="12"/>
+<rect x="810" y="370" width="100" height="70" rx="5" fill="#fff" stroke="#15803d" stroke-width="2"/><path d="M810 428l30-28 22 20 18-14 30 24v10h-100z" fill="#86c89c"/><circle cx="866" cy="402" r="14" fill="none" stroke="#ef4444" stroke-width="4"/>
+<text class="h c" x="860" y="482">6. Place the gaze</text><text class="p c" x="860" y="507">eye position to a</text><text class="p c" x="860" y="529">point in the scene</text>
+<rect class="s" x="1010" y="340" width="200" height="210" rx="12"/>
+<rect x="1060" y="370" width="100" height="70" rx="5" fill="#fff" stroke="#15803d" stroke-width="2"/><circle cx="1096" cy="405" r="25" fill="#fde68a"/><circle cx="1096" cy="405" r="15" fill="#fb923c"/><circle cx="1096" cy="405" r="7" fill="#ef4444"/><circle cx="1140" cy="395" r="11" fill="#fde68a"/>
+<text class="h c" x="1110" y="468">Gaze results</text><text class="p c" x="1110" y="491">overlay video,</text><text class="p c" x="1110" y="512">heatmap, areas</text><text class="p c" x="1110" y="533">of interest</text>
+
+<!-- optional -->
+<rect class="o" x="765" y="610" width="445" height="110" rx="12"/>
+<text class="h" x="790" y="645">Optional demo: name the object</text>
+<text class="p" x="790" y="672">YOLOE outlines objects in the live scene view,</text><text class="p" x="790" y="695">then the gaze picks one: "Looking at: lamp"</text>
+
+<!-- arrows -->
+<path class="l" d="M220 185H273"/><path class="l" d="M220 445H273"/><path class="l" d="M465 185H518"/><path class="l" d="M465 445H518"/>
+<path class="l" d="M710 185H763"/><path class="l" d="M955 185H1008"/><path class="l" d="M710 445H763"/><path class="l" d="M955 445H1008"/>
+<path class="l" d="M615 290V338"/><path class="l" d="M860 290V338"/><path class="l d" d="M860 550V608"/>
+
+<!-- key -->
+<g transform="translate(30 640)"><rect class="e" width="22" height="22" rx="4"/><text class="p" x="32" y="17">from the eye cameras</text><rect class="s" y="36" width="22" height="22" rx="4"/><text class="p" x="32" y="53">uses the scene camera too</text><rect class="o" x="270" width="22" height="22" rx="4"/><text class="p" x="302" y="17">optional, live only</text></g>
+</svg>

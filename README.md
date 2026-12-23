@@ -9,6 +9,18 @@ cameras for the eyes and a 1080p UVC webcam for the scene, but any UVC camera su
 
 Raw video is always kept, so recordings can be re-processed with different settings later.
 
+## MVP demo videos
+
+### Room segmentation
+
+https://github.com/user-attachments/assets/09aec752-1ea4-421c-986a-366177530f73
+
+### Reading analysis
+
+https://github.com/user-attachments/assets/78d7c322-ed34-422c-90cb-6c6a766f31af
+
+[Download both MP4s from the MVP demo release](https://github.com/IggyLau/neurotech-eyetracking/releases/tag/mvp-demos).
+
 ## How it works
 
 ![Pipeline: record the cameras, find the pupil, model the eye, measure eye movements, calibrate, and place the gaze on the scene](docs/images/pipeline.svg)
